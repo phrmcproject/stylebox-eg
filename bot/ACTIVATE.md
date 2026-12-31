@@ -36,3 +36,29 @@ Reading a SHEIN price: open the product link in the cloud browser as a guest —
 - Read the price from the **Saudi store** (`m.shein.com/ar-en/...` or the app share link), never the US storefront: the two differ by ~25% on the same SKU and only the Saudi price is what the buying account is charged. SAR ÷ 3.75 = USD.
 - SHEIN prices vary **per size** (e.g. Coffee Brown XS SR90 → L SR95). Quote the **highest variant price per colour** so a larger size never undercharges; we absorb the small difference.
 - Test sessions never alert the owner: chat ids below 1,000,000 and any id in the `TEST_CHAT_IDS` secret are silent.
+
+## Execution-ready orders (added 31 Dec)
+
+Every confirmed order now carries what's needed to place it on SHEIN without opening sessions:
+
+- `orders.items` = one object per item: `{n, title, link, color, size, price_usd, category, total_egp}`.
+  `link` is the normalized product URL (scheme + host + path up to `-p-<id>.html`, tracking query stripped).
+- Top-level `orders.shein_link` / `color` / `size` still hold the first item (back-compat).
+- The owner alert lists each item with its link, colour, size, USD price and EGP total, then the order
+  total / deposit / balance, and ends with either "✅ جاهز للشراء على SHEIN" or a warning when an item has no link.
+- Dynamic text (titles, colours, names, addresses) is HTML-escaped so a `&` or `<` in a SHEIN title can't break the alert.
+
+Operator endpoints (all need `x-setup-key`):
+
+| Action | Body | What it does |
+| --- | --- | --- |
+| `?action=pending` | – | Queue: telegram sessions + site requests, with `needs: price\|options\|ocr` |
+| `?action=quote` | `{chat_id, price_usd, category, colors[], sizes[]}` | Operator quote (link flow) |
+| `?action=options` | `{chat_id, colors[], sizes[]}` | Supply colours/sizes after a screenshot quote, resumes the chat |
+| `?action=order_preview` | `{chat_id}` | Dry run: returns the exact order row + owner alert, writes nothing |
+| `?action=site_order` | `{ref, dry_run?}` | Turns a priced site request into the same execution-ready order row + alert |
+| `?action=photo_test` | `{chat_id, image_url}` | Runs the screenshot lane on an image URL without Telegram |
+
+Screenshot lane: photo -> OCR price + title -> `categoryFromTitle` (default clothing) -> instant quote ->
+session parks as `needs_options`. Prices are converted to USD before quoting: SAR ÷ 3.75 (Saudi store,
+the default), EGP ÷ 53, USD as-is; the reply shows the raw page price and currency it read.

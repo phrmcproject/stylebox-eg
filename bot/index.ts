@@ -183,6 +183,74 @@ const confirmKeyboard = () => ({
   inline_keyboard: [[{ text: "✅ تأكيد الطلب", callback_data: "ok" }, { text: "❌ إلغاء", callback_data: "no" }]],
 });
 
+function parsePriceFromOcr(text) {
+  if (!text) return null;
+  const lines = String(text).split(/\n+/).map((l) => l.trim()).filter(Boolean);
+  const cands = [];
+  for (const line of lines) {
+    const m = line.match(/(\d{1,4})[.,](\d{2})/);
+    if (!m) continue;
+    const val = parseFloat(m[1] + "." + m[2]);
+    if (val > 0.5 && val <= 2000) cands.push(val);
+  }
+  if (!cands.length) {
+    // fall back to a plain integer with a currency marker
+    for (const line of lines) {
+      const m = line.match(/(?:\$|SR|#|ريال)\s?(\d{1,4})/);
+      if (m) {
+        const val = parseFloat(m[1]);
+        if (val > 0.5 && val <= 2000) cands.push(val);
+      }
+    }
+  }
+  if (!cands.length) return null;
+  return cands[0];
+}
+
+// SHEIN screenshots for our market come from the Saudi store: SAR ÷ 3.75 = USD.
+function detectCurrency(text) {
+  const t = String(text || "");
+  if (/ج\.?\s?م|EGP|جنيه/i.test(t)) return "EGP";
+  if (/﷼|ر\.?\s?س|SAR|(?:^|\s)SR\s?\d|\d\s?SR/i.test(t)) return "SAR";
+  if (/\$|USD/i.test(t)) return "USD";
+  return "SAR";
+}
+
+function toUsd(value, currency) {
+  if (currency === "USD") return value;
+  if (currency === "EGP") return value / CFG.fx;
+  return value / 3.75;
+}
+
+function categoryFromTitle(title) {
+  const t = String(title || "").toLowerCase();
+  if (/shoe|boot|sneaker|heel|sandal|slipper|حذاء|كوتشي|شوز|صندل/.test(t)) return "shoes_bags";
+  if (/bag|tote|backpack|purse|luggage|حقيب|شنط|شنطة/.test(t)) return "shoes_bags";
+  if (/makeup|cosmetic|perfume|serum|lipstick|skincare|fragrance|عطر|مكياج|كريم/.test(t)) return "cosmetics";
+  if (/toy|kids|children|baby|أطفال|لعبة/.test(t)) return "kids";
+  if (/home|kitchen|pillow|curtain|towel|مطبخ|منزل|وسادة/.test(t)) return "home";
+  return "clothing";
+}
+
+async function ocrImageUrl(url) {
+  try {
+    const img = await fetch(url);
+    if (!img.ok) return null;
+    const blob = await img.blob();
+    const fd = new FormData();
+    fd.append("apikey", ENV("OCR_SPACE_API_KEY") || "helloworld");
+    fd.append("language", "eng");
+    fd.append("isOverlayRequired", "false");
+    fd.append("scale", "true");
+    fd.append("file", blob, "shot.png");
+    const r = await fetch("https://api.ocr.space/parse/image", { method: "POST", body: fd });
+    const j = await r.json();
+    return j?.ParsedResults?.[0]?.ParsedText ?? null;
+  } catch (_) {
+    return null;
+  }
+}
+
 function extractSheinLink(text) {
   const raw = String(text || "").trim();
   let m = raw.match(/https?:\/\/[^\s]+/i);
@@ -192,6 +260,81 @@ function extractSheinLink(text) {
   if (!/^https?:\/\//i.test(url)) url = "https://" + url;
   if (!/shein|onelink\.me/i.test(url)) return null;
   return url;
+}
+
+// Canonical product URL: scheme + host + path up to the product id, no tracking query.
+function normalizeProductUrl(raw) {
+  if (!raw) return null;
+  let u = String(raw).trim();
+  if (!/^https?:\/\//i.test(u)) u = "https://" + u;
+  try {
+    const p = new URL(u);
+    let path = p.pathname.replace(/\/+$/, "");
+    const m = path.match(/^(.*?-p-\d+\.html)/i);
+    if (m) path = m[1];
+    if (!path) return null;
+    return `https://${p.hostname}${path}`;
+  } catch (_) {
+    return null;
+  }
+}
+
+// One entry per item: exactly what the operator needs to place the SHEIN order.
+function readyItems(items) {
+  return (items ?? []).map((it, i) => ({
+    n: i + 1,
+    title: it.title ?? null,
+    link: normalizeProductUrl(it.link),
+    color: it.color ?? null,
+    size: it.size ?? null,
+    price_usd: Math.round(Number(it.price ?? 0) * 100) / 100,
+    category: catOf(it.cat)?.id ?? "clothing",
+    total_egp: Math.round(itemTotal(it)),
+  }));
+}
+
+const esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+function buildOrder(ref, chatId, data, items, t) {
+  const ready = readyItems(items);
+  const first = ready[0] ?? {};
+  const row = {
+    ref,
+    name: data.name,
+    phone: data.phone,
+    city: data.city,
+    address: data.address,
+    shein_link: first.link ?? null,
+    price_usd: Math.round(ready.reduce((s, it) => s + it.price_usd, 0) * 100) / 100,
+    category: ready.map((it) => catOf(it.category)?.label ?? "منتج").join(" + "),
+    color: first.color ?? null,
+    size: first.size ?? null,
+    total_egp: Math.round(t.total),
+    deposit_egp: Math.round(t.deposit),
+    items: ready,
+    chat_id: chatId,
+    notes: "telegram bot",
+    source: "telegram",
+  };
+  const blocks = ready.map((it) => {
+    const head = `<b>${it.n}) ${it.title ? esc(it.title.slice(0, 70)) : (catOf(it.category)?.label ?? "منتج")}</b>`;
+    const opts = `لون: ${esc(it.color) || "—"} · مقاس: ${esc(it.size) || "—"} · $${it.price_usd}`;
+    const link = it.link ? `اللينك: ${esc(it.link)}` : "⚠️ اللينك مش موجود — اطلبه من العميل";
+    return `${head}\n${opts}\n${link}\n${egp(it.total_egp)}`;
+  });
+  const missing = ready.filter((it) => !it.link).length;
+  const alert = [
+    `🛒 <b>طلب جديد</b> ${ref}`,
+    `${esc(data.name)} — ${esc(data.phone)}`,
+    `${esc(data.city)} — ${esc(data.address)}`,
+    "",
+    blocks.join("\n\n"),
+    "",
+    `الإجمالي: <b>${egp(t.total)}</b> · عربون ${egp(t.deposit)} · باقي ${egp(t.balance)}`,
+    `chat_id: <code>${chatId}</code>`,
+    missing ? "⚠️ فيه صنف من غير لينك — مش جاهز للشراء." : "✅ جاهز للشراء على SHEIN.",
+  ].join("\n");
+  return { row, alert, ready };
 }
 
 const orderRef = () => {
@@ -314,18 +457,20 @@ async function quoteSite(ref, priceUsd, category, colors, sizes, items) {
   // multi-item quote when the operator sends a priced list, otherwise one item
   const priced = Array.isArray(items) && items.length
     ? items.map((it) => ({
-      link: it.link ?? row.link,
+      link: normalizeProductUrl(it.link ?? row.link),
       price: Number(it.price_usd),
       cat: catOf(it.category)?.id ?? catOf(row.category)?.id ?? "clothing",
       color: it.color ?? null,
       size: it.size ?? null,
+      title: it.title ?? null,
     })).filter((it) => it.price > 0)
     : [{
-      link: row.link,
+      link: normalizeProductUrl(row.link),
       price: priceUsd,
       cat: catOf(category)?.id ?? catOf(row.category)?.id ?? "clothing",
       color: null,
       size: null,
+      title: null,
     }];
 
   const total = priced.reduce((s, it) => s + itemTotal(it), 0);
@@ -353,6 +498,85 @@ async function quoteSite(ref, priceUsd, category, colors, sizes, items) {
   };
 }
 
+// ---- screenshot fast lane ----
+async function handlePhoto(chatId, { fileId, imageUrl }) {
+  await send(chatId, "استلمت الصورة 📸 بقرا السعر منها حالًا…");
+  let url = imageUrl;
+  if (!url && fileId) {
+    const g = await tg("getFile", { file_id: fileId });
+    const path = g?.result?.file_path;
+    if (path) url = `https://api.telegram.org/file/bot${ENV("TELEGRAM_BOT_TOKEN")}/${path}`;
+  }
+  const text = url ? await ocrImageUrl(url) : null;
+  const shown = parsePriceFromOcr(text);
+  const ccy = shown ? detectCurrency(text) : null;
+  const price = shown ? Math.round(toUsd(shown, ccy) * 100) / 100 : null;
+  const titleLine = (text || "").split("\n").map((l) => l.trim())
+    .find((l) => l.length > 25 && /[a-z]/i.test(l)) ?? "";
+
+  const s = await getSession(chatId);
+  const data = s?.data ?? {};
+
+  if (!price) {
+    await saveSession(chatId, {
+      step: "needs_ocr", status: "needs_ocr",
+      data: { ...data, cur: null, ocr_text: text ? text.slice(0, 500) : null },
+      requested_at: new Date().toISOString(),
+    });
+    await send(chatId, "الصورة مش واضحة عندي 😅 ابعت سكرين شوت تاني بيظهر فيه سعر المنتج، أو ابعت اللينك كنص.");
+    await notifyOwner(`📸 <b>صورة محتاجة قراءة</b>\nchat_id: <code>${chatId}</code>\nالمنتج: ${titleLine || "غير واضح"}`, chatId);
+    return;
+  }
+
+  const cat = categoryFromTitle(titleLine);
+  const q = quote(price, catOf(cat) ?? CATS[0]);
+  const cur = {
+    link: null, price, cat, colors: null, sizes: null,
+    title: titleLine.slice(0, 120), source: "screenshot",
+    shown_price: shown, shown_currency: ccy,
+  };
+  await saveSession(chatId, {
+    step: "options_pending", status: "needs_options",
+    price_usd: price, priced_at: new Date().toISOString(),
+    data: { ...data, cur },
+  });
+  await send(
+    chatId,
+    `لقيت السعر في الصورة ✅ <b>$${price}</b> (${catOf(cat)?.label ?? "منتج"})
+السعر على الصفحة: ${shown} ${ccy}
+الإجمالي التقديري: <b>${egp(q.total)}</b> — العربون (٢٥٪): <b>${egp(q.deposit)}</b>
+
+السعر ده من الصورة، وبنأكده على SHEIN قبل الشراء. لو الأرقام مش مطابقة قولّي.
+ولو معاك لينك المنتج ابعتهولي — بيسرّع التنفيذ.
+دلوقتي بضيف المقاسات والألوان المتاحة، لحظة 👇`,
+  );
+  await notifyOwner(
+    `📸 <b>سعر من سكرين شوت</b> — $${price} (${catOf(cat)?.label ?? "منتج"})\n${titleLine || "بدون عنوان"}\nchat_id: <code>${chatId}</code> — محتاج <b>الألوان والمقاسات</b> (?action=options)`,
+    chatId,
+  );
+}
+
+async function adminOptions(chatId, colors, sizes) {
+  const s = await getSession(chatId);
+  if (!s) return { ok: false, error: "no session" };
+  const data = s.data ?? {};
+  const cur = { ...(data.cur ?? {}) };
+  if (Array.isArray(colors) && colors.length) cur.colors = colors.map(String);
+  if (Array.isArray(sizes) && sizes.length) cur.sizes = sizes.map(String);
+  if (cur.colors?.length === 1) cur.color = cur.colors[0];
+
+  const nextStep = (cur.colors && cur.colors.length > 1) ? "color" : cur.sizes?.length ? "size" : "cart";
+  await saveSession(chatId, { step: nextStep, status: "active", data: { ...data, cur } });
+  if (nextStep === "color") {
+    await send(chatId, "اختار اللون:", { reply_markup: optionKeyboard("col:", cur.colors) });
+  } else if (nextStep === "size") {
+    await send(chatId, "اختار المقاس:\nمش متأكد من مقاسك؟ ابعت طولك ووزنك وهنساعدك تختار.", { reply_markup: optionKeyboard("size:", cur.sizes) });
+  } else {
+    await finalizeItem(chatId, { ...s, data: { ...data, cur } });
+  }
+  return { ok: true, chat_id: chatId, next_step: nextStep, colors: cur.colors ?? null, sizes: cur.sizes ?? null };
+}
+
 // ---- update handling ----
 async function handleUpdate(u) {
   if (u.callback_query) return handleCallback(u.callback_query);
@@ -373,11 +597,15 @@ async function handleUpdate(u) {
     return send(chatId, "اختار محافظتك:", { reply_markup: optionKeyboard("gov:", GOVS) });
   }
 
+  if (msg.photo?.length) {
+    const best = msg.photo[msg.photo.length - 1];
+    return handlePhoto(chatId, { fileId: best.file_id });
+  }
+
   if (!msg.text) {
-    // photo / voice / sticker: we cannot read it, tell the customer what we need
     return send(
       chatId,
-      "مش بنقدر نقرا الصور أو الرسايل الصوتية 🙏\nابعت <b>لينك المنتج كنص</b> (انسخه من تطبيق SHEIN واعمله لصق هنا).",
+      "مش بنقدر نقرا الرسايل الصوتية 🙏\nابعت <b>لينك المنتج كنص</b> أو <b>سكرين شوت</b> لصفحة المنتج.",
     );
   }
   const text = msg.text.trim();
@@ -585,26 +813,9 @@ async function handleCallback(cq) {
     const items = data.items ?? [];
     const t = cartTotals(items);
     const ref = orderRef();
-    const first = items[0] ?? {};
+    const order = buildOrder(ref, chatId, data, items, t);
     try {
-      await saveOrder({
-        ref,
-        name: data.name,
-        phone: data.phone,
-        city: data.city,
-        address: data.address,
-        shein_link: first.link ?? null,
-        price_usd: items.reduce((sum, it) => sum + Number(it.price ?? 0), 0),
-        category: items.map((it) => catOf(it.cat)?.label ?? "منتج").join(" + "),
-        color: first.color ?? null,
-        size: first.size ?? null,
-        total_egp: Math.round(t.total),
-        deposit_egp: Math.round(t.deposit),
-        items,
-        chat_id: chatId,
-        notes: "telegram bot",
-        source: "telegram",
-      });
+      await saveOrder(order.row);
     } catch (e) {
       await tg("answerCallbackQuery", { callback_query_id: cq.id, text: "حصلت مشكلة" });
       return send(chatId, "حصلت مشكلة في تسجيل الطلب. جرّب تاني بعد شوية.");
@@ -616,7 +827,9 @@ async function handleCallback(cq) {
       `✅ <b>تم تسجيل طلبك</b>
 رقم الطلب: <code>${ref}</code>
 
-العربون: <b>${egp(t.deposit)}</b>
+${items.map(itemLine).join("\n")}
+
+الإجمالي: <b>${egp(t.total)}</b> — العربون: <b>${egp(t.deposit)}</b>
 الباقي عند الاستلام: ${egp(t.balance)}
 
 حوّل على:
@@ -631,16 +844,7 @@ async function handleCallback(cq) {
       reply_markup: { inline_keyboard: [[{ text: "✅ دفعت العربون", callback_data: "paid:" + ref }]] },
     });
     {
-      await notifyOwner(
-        `🛒 <b>طلب جديد</b> ${ref}
-${data.name} — ${data.phone}
-${data.city} — ${data.address}
-
-${items.map(itemLine).join("\n")}
-
-الإجمالي: ${egp(t.total)} · عربون ${egp(t.deposit)}`,
-        chatId,
-      );
+      await notifyOwner(order.alert, chatId);
     }
   }
 }
@@ -664,15 +868,59 @@ Deno.serve(async (req) => {
     }
     if (action === "pending") {
       const [tgRows, siteRows] = await Promise.all([
-        fetch(`${REST()}/bot_sessions?status=eq.awaiting_price&select=chat_id,link,requested_at&order=requested_at.asc`, { headers: H() })
+        fetch(`${REST()}/bot_sessions?status=in.(awaiting_price,needs_options,needs_ocr)&select=chat_id,link,status,price_usd,requested_at,data&order=requested_at.asc`, { headers: H() })
           .then((r) => r.json()).catch(() => []),
         fetch(`${REST()}/site_requests?status=eq.awaiting_price&select=ref,name,phone,city,address,link,category,note,items,created_at&order=created_at.asc`, { headers: H() })
           .then((r) => r.json()).catch(() => []),
       ]);
       return Response.json([
-        ...(Array.isArray(tgRows) ? tgRows : []).map((r) => ({ source: "telegram", ...r })),
+        ...(Array.isArray(tgRows) ? tgRows : []).map((r) => ({
+          source: "telegram",
+          needs: r.status === "needs_options" ? "options" : r.status === "needs_ocr" ? "ocr" : "price",
+          title: r.data?.cur?.title ?? null,
+          ...r,
+        })),
         ...(Array.isArray(siteRows) ? siteRows : []).map((r) => ({ source: "site", ...r, requested_at: r.created_at })),
       ]);
+    }
+    if (action === "options") {
+      const b = await req.json().catch(() => ({}));
+      if (!b.chat_id) return Response.json({ ok: false, error: "chat_id required" }, { status: 400 });
+      return Response.json(await adminOptions(b.chat_id, b.colors, b.sizes));
+    }
+    if (action === "photo_test") {
+      const b = await req.json().catch(() => ({}));
+      if (!b.chat_id || !b.image_url) return Response.json({ ok: false, error: "chat_id and image_url required" }, { status: 400 });
+      await handlePhoto(b.chat_id, { imageUrl: b.image_url });
+      return Response.json({ ok: true, chat_id: b.chat_id });
+    }
+    if (action === "order_preview") {
+      const b = await req.json().catch(() => ({}));
+      if (!b.chat_id) return Response.json({ ok: false, error: "chat_id required" }, { status: 400 });
+      const s = await getSession(b.chat_id);
+      const items = s?.data?.items ?? [];
+      if (!items.length) return Response.json({ ok: false, error: "no cart items" });
+      const t = cartTotals(items);
+      const o = buildOrder("SB-PREVIEW", b.chat_id, s.data ?? {}, items, t);
+      return Response.json({ ok: true, row: o.row, alert: o.alert, totals: t });
+    }
+    if (action === "site_order") {
+      const b = await req.json().catch(() => ({}));
+      if (!b.ref) return Response.json({ ok: false, error: "ref required" }, { status: 400 });
+      const r0 = await fetch(`${REST()}/site_requests?ref=eq.${encodeURIComponent(b.ref)}&select=*`, { headers: H() });
+      const row = (await r0.json())?.[0];
+      if (!row) return Response.json({ ok: false, error: "request not found" });
+      const items = Array.isArray(row.items) && row.items.length ? row.items : (row.price_usd > 0 ? [{ link: row.link, price: row.price_usd, cat: catOf(row.category)?.id ?? "clothing", color: row.color ?? null, size: row.size ?? null }] : []);
+      if (!items.length) return Response.json({ ok: false, error: "not priced yet" });
+      const t = cartTotals(items);
+      const o = buildOrder(row.ref, row.chat_id ?? null, {
+        name: row.name, phone: row.phone, city: row.city, address: row.address,
+      }, items, t);
+      o.row.source = "site";
+      o.row.notes = row.note ?? "site order";
+      if (b.dry_run) return Response.json({ ok: true, dry_run: true, row: o.row, alert: o.alert });
+      const saved = await saveOrder(o.row);
+      return Response.json({ ok: true, ref: saved.ref, row: saved, alert: o.alert });
     }
     if (action === "quote") {
       const b = await req.json().catch(() => ({}));
