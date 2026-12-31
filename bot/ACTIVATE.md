@@ -14,3 +14,18 @@ Project ref: erkzwxqkfntjtqmjckwc · function: telegram-bot · secret entry: "Te
 4. Test the whole flow from a real Telegram chat and confirm the row lands in public.orders.
 
 Management API token: vault entry "Supabase PAT (stylebox-eg agent, 7 days)".
+
+## Operator queue (how a standing operator agent works)
+
+Base: `https://erkzwxqkfntjtqmjckwc.supabase.co/functions/v1/telegram-bot`
+Auth header: `x-setup-key` — vault login "StyleBox operator key (x-setup-key)" (site erkzwxqkfntjtqmjckwc.supabase.co).
+
+- `GET ?action=pending` — merged queue. Telegram items: `{source:"telegram", chat_id, link, requested_at}`. Website items: `{source:"site", ref, name, phone, city, address, link, category, note, requested_at}`.
+- `POST ?action=quote` `{"chat_id":…,"price_usd":…}` — Telegram: saves the price, sends the customer the price + category buttons.
+- `POST ?action=quote_site` `{"ref":…,"price_usd":…}` — Website: saves price/total/deposit, returns a ready `whatsapp` link with the quote message for the operator to send.
+- `POST ?action=reject` `{"chat_id":…,"reason":…}` / `POST ?action=reject_site` `{"ref":…}` — close out.
+- `POST ?action=notify` `{"chat_id":…,"text":…}` — one-off message.
+
+Tables: `bot_sessions` (Telegram flow state, `status='awaiting_price'`), `site_requests` (website requests, same status), `orders` (confirmed orders).
+
+Reading a SHEIN price: open the product link in the cloud browser as a guest — it passes the risk challenge; the profile shows the Saudi store, so prices come back in SAR (÷3.75 = USD).

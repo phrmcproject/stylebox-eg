@@ -90,11 +90,11 @@ async function pendingAll() {
   const [tgRows, siteRows] = await Promise.all([
     fetch(`${REST()}/bot_sessions?status=eq.awaiting_price&select=chat_id,link,requested_at&order=requested_at.asc`, { headers: H() })
       .then((r) => r.json()).catch(() => []),
-    fetch(`${REST()}/site_requests?status=eq.awaiting_price&select=ref,name,phone,city,address,link,category,note,requested_at,created_at&order=requested_at.asc`, { headers: H() })
+    fetch(`${REST()}/site_requests?status=eq.awaiting_price&select=ref,name,phone,city,address,link,category,note,created_at&order=created_at.asc`, { headers: H() })
       .then((r) => r.json()).catch(() => []),
   ]);
   const tg = (Array.isArray(tgRows) ? tgRows : []).map((r) => ({ source: "telegram", ...r }));
-  const site = (Array.isArray(siteRows) ? siteRows : []).map((r) => ({ source: "site", ...r }));
+  const site = (Array.isArray(siteRows) ? siteRows : []).map((r) => ({ source: "site", ...r, requested_at: r.created_at }));
   return [...tg, ...site];
 }
 
