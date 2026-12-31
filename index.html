@@ -143,10 +143,13 @@
           <textarea name="address" id="fAddress" rows="2" placeholder="الشارع، رقم العمارة، الدور، الشقة، وأقرب علامة مميزة" required></textarea>
         </label>
 
-        <label class="field">
-          <span class="label">لينك المنتج من SHEIN</span>
-          <input name="link" id="fLink" type="url" inputmode="url" placeholder="https://www.shein.com/..." required>
-        </label>
+        <div class="field">
+          <span class="label">لينكات المنتجات من SHEIN</span>
+          <div id="links">
+            <input class="link-input" id="fLink" type="url" inputmode="url" placeholder="https://www.shein.com/..." required>
+          </div>
+          <button type="button" class="add-link" id="addLink">＋ أضف لينك تاني</button>
+        </div>
 
         <label class="field">
           <span class="label">ملاحظات <em>(اختياري)</em></span>

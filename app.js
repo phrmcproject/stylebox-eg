@@ -162,6 +162,21 @@ $("sGo").addEventListener("click", () => {
   $("order").scrollIntoView({ behavior: "smooth", block: "start" });
 });
 
+/* ---------- multiple links ---------- */
+function collectLinks() {
+  return [...document.querySelectorAll(".link-input")].map((i) => i.value.trim()).filter(Boolean);
+}
+
+$("addLink").addEventListener("click", () => {
+  const input = document.createElement("input");
+  input.type = "url";
+  input.className = "link-input";
+  input.inputMode = "url";
+  input.placeholder = "https://www.shein.com/...";
+  $("links").appendChild(input);
+  input.focus();
+});
+
 /* ---------- order submit ---------- */
 const form = $("orderForm");
 const errorBox = $("formError");
@@ -178,13 +193,16 @@ function validate() {
   const phone = $("fPhone").value.replace(/[\s-]/g, "");
   const city = $("fCity").value;
   const address = $("fAddress").value.trim();
-  const link = $("fLink").value.trim();
+  const links = collectLinks();
 
   if (name.length < 3) return "اكتب الاسم بالكامل.";
   if (!/^01[0125][0-9]{8}$/.test(phone)) return "رقم الموبايل لازم يكون رقم مصري صحيح (١١ رقم يبدأ بـ 01).";
   if (!city) return "اختار المحافظة.";
   if (address.length < 10) return "اكتب العنوان بالتفصيل (الشارع، رقم العمارة، الشقة).";
-  if (!/^https?:\/\//i.test(link)) return "حط لينك المنتج كامل من SHEIN (يبدأ بـ https://).";
+  if (!links.length) return "حط لينك المنتج كامل من SHEIN (يبدأ بـ https://).";
+  if (links.some((l) => !/^https?:\/\//i.test(l) || !/shein\./i.test(l))) {
+    return "كل اللينكات لازم تكون من SHEIN وتبدأ بـ https://";
+  }
   return null;
 }
 
@@ -207,7 +225,8 @@ form.addEventListener("submit", async (e) => {
     phone: $("fPhone").value.replace(/[\s-]/g, ""),
     city: $("fCity").value,
     address: $("fAddress").value.trim(),
-    link: $("fLink").value.trim(),
+    link: collectLinks()[0],
+    items: collectLinks().map((l) => ({ link: l })),
     note: $("fNotes").value.trim(),
     status: "awaiting_price"
   };

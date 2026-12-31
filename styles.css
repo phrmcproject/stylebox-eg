@@ -114,6 +114,10 @@ select{appearance:none;-webkit-appearance:none;background-image:url("data:image/
 .steps p{margin:0;font-size:13.5px;color:var(--muted)}
 
 /* order form */
+.link-input{margin-bottom:8px}
+.add-link{background:#fff;border:1px dashed var(--line);color:var(--accent);font-family:inherit;font-weight:700;font-size:13.5px;
+  border-radius:12px;padding:10px 14px;width:100%;cursor:pointer}
+.add-link:hover{border-color:var(--accent)}
 .order-card{margin-bottom:14px}
 .hp{position:absolute;left:-9999px;height:0;overflow:hidden}
 .form-total{display:grid;grid-template-columns:1fr 1fr;gap:10px;background:#F4F1EB;border-radius:14px;padding:12px 14px;margin:6px 0 12px}
