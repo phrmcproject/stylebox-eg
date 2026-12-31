@@ -29,3 +29,10 @@ Auth header: `x-setup-key` — vault login "StyleBox operator key (x-setup-key)"
 Tables: `bot_sessions` (Telegram flow state, `status='awaiting_price'`), `site_requests` (website requests, same status), `orders` (confirmed orders).
 
 Reading a SHEIN price: open the product link in the cloud browser as a guest — it passes the risk challenge; the profile shows the Saudi store, so prices come back in SAR (÷3.75 = USD).
+
+## Quoting rules (learned the hard way)
+
+- Only the operator agent calls `?action=quote` / `?action=quote_site`. Main and other agents route quote requests to it.
+- Read the price from the **Saudi store** (`m.shein.com/ar-en/...` or the app share link), never the US storefront: the two differ by ~25% on the same SKU and only the Saudi price is what the buying account is charged. SAR ÷ 3.75 = USD.
+- SHEIN prices vary **per size** (e.g. Coffee Brown XS SR90 → L SR95). Quote the **highest variant price per colour** so a larger size never undercharges; we absorb the small difference.
+- Test sessions never alert the owner: chat ids below 1,000,000 and any id in the `TEST_CHAT_IDS` secret are silent.
