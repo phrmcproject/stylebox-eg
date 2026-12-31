@@ -14,7 +14,25 @@ const CFG = {
   vatPct: 14,
   instapay: "name@instapay",
   vodafoneCash: "01000000000",
+  accountName: "اسم صاحب الحساب",
+  replyWindow: "خلال ١٥–٣٠ دقيقة",
+  hours: "من ١٠ صباحًا لـ ١٠ مساءً",
 };
+
+const GOVS = [
+  "القاهرة", "الجيزة", "الإسكندرية", "القليوبية", "الشرقية", "الدقهلية", "الغربية", "المنوفية",
+  "البحيرة", "كفر الشيخ", "دمياط", "بورسعيد", "الإسماعيلية", "السويس", "شمال سيناء", "جنوب سيناء",
+  "الفيوم", "بني سويف", "المنيا", "أسيوط", "سوهاج", "قنا", "الأقصر", "أسوان", "البحر الأحمر",
+  "مطروح", "الوادي الجديد",
+];
+
+function normalizePhone(raw) {
+  const map = { "٠": "0", "١": "1", "٢": "2", "٣": "3", "٤": "4", "٥": "5", "٦": "6", "٧": "7", "٨": "8", "٩": "9" };
+  let p = String(raw || "").replace(/[٠-٩]/g, (d) => map[d] || d).replace(/[\s\-()]/g, "");
+  p = p.replace(/^\+?20/, "0").replace(/^0020/, "0");
+  if (/^1[0125][0-9]{8}$/.test(p)) p = "0" + p;
+  return p;
+}
 
 const CATS = [
   { id: "clothing", label: "ملابس", duty: 40 },
@@ -109,7 +127,7 @@ function cartTotals(items) {
 
 function itemLine(it, i) {
   const bits = [it.color, it.size].filter(Boolean).join(" · ");
-  return `${i + 1}) ${catOf(it.cat)?.label ?? "منتج"} — $${it.price}${bits ? " · " + bits : ""} — ${egp(itemTotal(it))}`;
+  return `${i + 1}) ${catOf(it.cat)?.label ?? "منتج"}${bits ? " — " + bits : ""} — ${egp(itemTotal(it))}`;
 }
 
 function cartText(items) {
@@ -154,6 +172,17 @@ const confirmKeyboard = () => ({
   inline_keyboard: [[{ text: "✅ تأكيد الطلب", callback_data: "ok" }, { text: "❌ إلغاء", callback_data: "no" }]],
 });
 
+function extractSheinLink(text) {
+  const raw = String(text || "").trim();
+  let m = raw.match(/https?:\/\/[^\s]+/i);
+  if (!m) m = raw.match(/(?:www\.)?[a-z0-9.-]*shein[a-z0-9.-]*\.[a-z]{2,}[^\s]*/i);
+  if (!m) return null;
+  let url = m[0].replace(/[.,،)\]"'!؟?]+$/g, "");
+  if (!/^https?:\/\//i.test(url)) url = "https://" + url;
+  if (!/shein|onelink\.me/i.test(url)) return null;
+  return url;
+}
+
 const orderRef = () => {
   const d = new Date();
   const p = (n) => String(n).padStart(2, "0");
@@ -161,10 +190,17 @@ const orderRef = () => {
     String(Math.floor(1000 + Math.random() * 9000));
 };
 
-const WELCOME = `أهلاً بيك في <b>SHEIN BY KOKO</b> 👋
-بنطلب لك أي حاجة من SHEIN وتستلمها في مصر بسعر نهائي بالجنيه، شامل الشحن والجمارك.
+const WELCOME = `أهلًا بيك في <b>SHEIN BY KOKO</b> 👋
+نفسك في حاجة من SHEIN؟ إحنا نطلبها لك وتوصلك لحد باب البيت.
 
-ابعتلينك أول منتج، وتقدر تضيف أكتر من صنف في نفس الطلب.`;
+١. ابعتلنا لينك المنتج
+٢. نقولك السعر النهائي بالجنيه (شامل الشحن والجمارك)
+٣. تدفع ٢٥٪ عربون، والباقي لما تستلم
+
+التوصيل من ٣ لـ ٤ أسابيع، وبنوصل لكل المحافظات.
+لو المنتج خلص أو المقاس مش موجود، العربون بيرجعلك كامل.
+
+يلا ابعت أول لينك 👇`;
 
 const HELP = `<b>إزاي بنشتغل</b>
 ١. تبعت لينك المنتج من SHEIN.
@@ -173,7 +209,7 @@ const HELP = `<b>إزاي بنشتغل</b>
 ٤. تبعت بياناتك (الاسم، الموبايل، المحافظة، العنوان).
 ٥. تدفع عربون ٢٥٪ إنستاباي أو فودافون كاش، والباقي عند الاستلام.
 
-/start للبدء من جديد · /cancel للإلغاء`;
+/status لمتابعة آخر طلب · /start للبدء من جديد · /cancel للإلغاء`;
 
 // ---- cart finalisation ----
 async function finalizeItem(chatId, s) {
@@ -191,12 +227,15 @@ async function adminQuote(chatId, priceUsd, categoryId, colors, sizes) {
   if (!s) return { ok: false, error: "no session" };
   const data = s.data ?? {};
   const cat = categoryId ? catOf(categoryId) : null;
+  const colList = Array.isArray(colors) && colors.length ? colors.map(String) : null;
+  const sizList = Array.isArray(sizes) && sizes.length ? sizes.map(String) : null;
   const cur = {
     link: s.link ?? data.cur?.link ?? null,
     price: priceUsd,
     cat: cat ? cat.id : null,
-    colors: Array.isArray(colors) && colors.length ? colors.map(String) : null,
-    sizes: Array.isArray(sizes) && sizes.length ? sizes.map(String) : null,
+    colors: colList,
+    sizes: sizList,
+    color: colList && colList.length === 1 ? colList[0] : null, // single colour: no button needed
   };
 
   if (!cat) {
@@ -209,18 +248,18 @@ async function adminQuote(chatId, priceUsd, categoryId, colors, sizes) {
     return { ok: true, chat_id: chatId, price_usd: priceUsd, next_step: "category" };
   }
 
-  const nextStep = cur.colors ? "color" : cur.sizes ? "size" : "cart";
+  const nextStep = (cur.colors && cur.colors.length > 1) ? "color" : cur.sizes ? "size" : "cart";
   await patchSession(chatId, {
     step: nextStep, status: "active", price_usd: priceUsd,
     priced_at: new Date().toISOString(), data: { ...data, cur },
   });
-  const head = `راجعنا المنتج ✅ السعر على SHEIN: <b>$${priceUsd}</b>`;
+  const head = `راجعنا المنتج ✅ السعر على SHEIN: <b>$${priceUsd}</b>\nالسعر ساري ٢٤ ساعة، وبعدها ممكن يتغير مع سعر SHEIN.`;
   const q = quote(priceUsd, cat);
 
-  if (cur.colors) {
+  if (cur.colors && cur.colors.length > 1) {
     await send(chatId, head + "\nاختار اللون:", { reply_markup: optionKeyboard("col:", cur.colors) });
   } else if (cur.sizes) {
-    await send(chatId, head + "\nاختار المقاس:", { reply_markup: optionKeyboard("size:", cur.sizes) });
+    await send(chatId, head + "\nاختار المقاس:\nمش متأكد من مقاسك؟ ابعت طولك ووزنك وهنساعدك تختار.", { reply_markup: optionKeyboard("size:", cur.sizes) });
   } else {
     const items = await finalizeItem(chatId, { ...s, data: { ...data, cur } });
     return {
@@ -307,17 +346,48 @@ async function quoteSite(ref, priceUsd, category, colors, sizes, items) {
 async function handleUpdate(u) {
   if (u.callback_query) return handleCallback(u.callback_query);
   const msg = u.message;
-  if (!msg || !msg.text) return;
+  if (!msg) return;
   const chatId = msg.chat.id;
-  const text = msg.text.trim();
   const s = await getSession(chatId);
   const data = s?.data ?? {};
+
+  // Telegram "share my number" button
+  if (msg.contact?.phone_number && s?.step === "phone") {
+    const phone = normalizePhone(msg.contact.phone_number);
+    if (!/^01[0125][0-9]{8}$/.test(phone)) {
+      return send(chatId, "الرقم اللي وصل مش مصري. اكتبه بالشكل ده: 01xxxxxxxxx");
+    }
+    await saveSession(chatId, { step: "city", data: { ...data, phone } });
+    await tg("sendMessage", { chat_id: chatId, text: "تمام ✅", reply_markup: { remove_keyboard: true } });
+    return send(chatId, "اختار محافظتك:", { reply_markup: optionKeyboard("gov:", GOVS) });
+  }
+
+  if (!msg.text) {
+    // photo / voice / sticker: we cannot read it, tell the customer what we need
+    return send(
+      chatId,
+      "مش بنقدر نقرا الصور أو الرسايل الصوتية 🙏\nابعت <b>لينك المنتج كنص</b> (انسخه من تطبيق SHEIN واعمله لصق هنا).",
+    );
+  }
+  const text = msg.text.trim();
 
   if (text === "/start") {
     await saveSession(chatId, { step: "link", status: "active", data: { items: [], cur: null } });
     return send(chatId, WELCOME);
   }
   if (text === "/help") return send(chatId, HELP);
+  if (text === "/status") {
+    const r = await fetch(`${REST()}/orders?chat_id=eq.${chatId}&select=ref,total_egp,deposit_egp,created_at&order=id.desc&limit=1`, { headers: H() });
+    const rows = await r.json();
+    const o = Array.isArray(rows) ? rows[0] : null;
+    if (!o) return send(chatId, "مفيش طلبات مسجلة على الشات ده لسه. ابعت لينك منتج ونبدأ.");
+    const when = new Date(o.created_at).toLocaleDateString("ar-EG");
+    return send(chatId, `📦 <b>آخر طلب</b>
+رقم الطلب: <code>${o.ref}</code>
+التاريخ: ${when}
+الإجمالي: ${egp(o.total_egp)} — العربون: ${egp(o.deposit_egp)}
+الحالة: بنراجع ونأكد التحويل، وهنبعتلك تحديث أول ما الطلب يتحرك.`);
+  }
   if (text === "/cancel") {
     await clearSession(chatId);
     return send(chatId, "تم الإلغاء. ابعت /start لو عايز تبدأ من جديد.");
@@ -329,17 +399,26 @@ async function handleUpdate(u) {
 
   switch (s.step) {
     case "link": {
-      if (!/shein\./i.test(text) || !/^https?:\/\//i.test(text)) {
-        return send(chatId, "اللينك لازم يكون من SHEIN ويبدأ بـ https. جرّب تاني.");
+      const url = extractSheinLink(text);
+      if (!url) {
+        return send(
+          chatId,
+          "مش لاقي لينك SHEIN في الرسالة 🤔\nانسخ لينك المنتج من تطبيق SHEIN نفسه (زرار المشاركة ← نسخ اللينك) وابعته هنا.",
+        );
       }
       await saveSession(chatId, {
-        step: "awaiting_price", status: "awaiting_price", link: text,
+        step: "awaiting_price", status: "awaiting_price", link: url,
         requested_at: new Date().toISOString(), price_usd: null,
-        data: { ...data, cur: { link: text } },
+        data: { ...data, cur: { link: url } },
       });
-      await send(chatId, "وصلني اللينك ✅\nبراجع السعر الحقيقي عليه على SHEIN وأرد عليك بالسعر النهائي في دقائق.");
+      await send(
+        chatId,
+        `وصلنا اللينك ✅
+حد من فريقنا هيشوف السعر والألوان والمقاسات ويرد عليك ${CFG.replyWindow}.
+(مواعيدنا ${CFG.hours}، ولو بعت بعدها هنرد عليك الصبح.)`,
+      );
       const owner = ENV("OWNER_CHAT_ID");
-      if (owner) await send(owner, `🔎 <b>طلب سعر جديد</b>\n${text}\nchat_id: <code>${chatId}</code>`);
+      if (owner) await send(owner, `🔎 <b>طلب سعر جديد</b>\n${url}\nchat_id: <code>${chatId}</code>`);
       return;
     }
     case "awaiting_price":
@@ -354,16 +433,23 @@ async function handleUpdate(u) {
     case "name": {
       if (text.length < 3) return send(chatId, "اكتب الاسم بالكامل.");
       await saveSession(chatId, { step: "phone", data: { ...data, name: text } });
-      return send(chatId, "اكتب رقم موبايلك المصري (١١ رقم يبدأ بـ 01).");
+      return send(chatId, "ابعت رقم موبايلك (اضغط الزرار تحت أو اكتبه بنفسك):", {
+        reply_markup: {
+          keyboard: [[{ text: "📱 ابعت رقمي", request_contact: true }]],
+          resize_keyboard: true,
+          one_time_keyboard: true,
+        },
+      });
     }
     case "phone": {
-      const phone = text.replace(/[\s-]/g, "");
+      const phone = normalizePhone(text);
       if (!/^01[0125][0-9]{8}$/.test(phone)) return send(chatId, "الرقم مش صحيح. اكتبه بالشكل ده: 01xxxxxxxxx");
       await saveSession(chatId, { step: "city", data: { ...data, phone } });
-      return send(chatId, "اكتب اسم المحافظة.");
+      return send(chatId, "اختار محافظتك:", { reply_markup: optionKeyboard("gov:", GOVS) });
     }
     case "city": {
-      await saveSession(chatId, { step: "address", data: { ...data, city: text } });
+      const gov = GOVS.find((g) => text.includes(g)) ?? text;
+      await saveSession(chatId, { step: "address", data: { ...data, city: gov } });
       return send(chatId, "اكتب العنوان بالتفصيل: الشارع، رقم العمارة، الدور، الشقة، وأقرب علامة مميزة.");
     }
     case "address": {
@@ -403,9 +489,20 @@ async function handleCallback(cq) {
     }
     if (cur.sizes) {
       await saveSession(chatId, { step: "size", status: "active", data: { ...data, cur } });
-      return send(chatId, "اختار المقاس:", { reply_markup: optionKeyboard("size:", cur.sizes) });
+      return send(chatId, "اختار المقاس:\nمش متأكد من مقاسك؟ ابعت طولك ووزنك وهنساعدك تختار.", { reply_markup: optionKeyboard("size:", cur.sizes) });
     }
     return finalizeItem(chatId, { ...s, data: { ...data, cur } });
+  }
+
+  if (cq.data.startsWith("gov:")) {
+    const pick = GOVS[Number(cq.data.split(":")[1])];
+    if (!pick) {
+      await tg("answerCallbackQuery", { callback_query_id: cq.id, text: "اختار من الأزرار" });
+      return;
+    }
+    await tg("answerCallbackQuery", { callback_query_id: cq.id, text: pick });
+    await saveSession(chatId, { step: "address", status: "active", data: { ...data, city: pick } });
+    return send(chatId, "اكتب العنوان بالتفصيل: الشارع، رقم العمارة، الدور، الشقة، وأقرب علامة مميزة.");
   }
 
   if (cq.data.startsWith("col:") || cq.data.startsWith("size:")) {
@@ -421,7 +518,7 @@ async function handleCallback(cq) {
     await tg("answerCallbackQuery", { callback_query_id: cq.id, text: pick });
     if (isColor && Array.isArray(cur.sizes) && cur.sizes.length) {
       await saveSession(chatId, { step: "size", status: "active", data: { ...data, cur } });
-      return send(chatId, "اختار المقاس:", { reply_markup: optionKeyboard("size:", cur.sizes) });
+      return send(chatId, "اختار المقاس:\nمش متأكد من مقاسك؟ ابعت طولك ووزنك وهنساعدك تختار.", { reply_markup: optionKeyboard("size:", cur.sizes) });
     }
     return finalizeItem(chatId, { ...s, data: { ...data, cur } });
   }
@@ -460,6 +557,15 @@ async function handleCallback(cq) {
     return send(chatId, "تمام ✅ اكتب <b>اسمك بالكامل</b>.");
   }
 
+  if (cq.data.startsWith("paid:")) {
+    const ref = cq.data.slice(5);
+    await tg("answerCallbackQuery", { callback_query_id: cq.id, text: "تم" });
+    await send(chatId, `تم ✅ هنراجع التحويل ونبعتلك تأكيد خلال ساعتين. رقم طلبك ${ref}.`);
+    const owner = ENV("OWNER_CHAT_ID");
+    if (owner) await send(owner, `💰 <b>العميل بيقول إنه حوّل العربون</b> — طلب ${ref} (chat_id: ${chatId}). راجع التحويل.`);
+    return;
+  }
+
   if (cq.data === "no") {
     await clearSession(chatId);
     await tg("answerCallbackQuery", { callback_query_id: cq.id, text: "اتلغى" });
@@ -486,6 +592,7 @@ async function handleCallback(cq) {
         total_egp: Math.round(t.total),
         deposit_egp: Math.round(t.deposit),
         items,
+        chat_id: chatId,
         notes: "telegram bot",
         source: "telegram",
       });
@@ -500,12 +607,20 @@ async function handleCallback(cq) {
       `✅ <b>تم تسجيل طلبك</b>
 رقم الطلب: <code>${ref}</code>
 
-ادفع العربون <b>${egp(t.deposit)}</b> على:
+العربون: <b>${egp(t.deposit)}</b>
+الباقي عند الاستلام: ${egp(t.balance)}
+
+حوّل على:
 • إنستاباي: <code>${CFG.instapay}</code>
 • فودافون كاش: <code>${CFG.vodafoneCash}</code>
+(اتأكد إن الاسم الظاهر: ${CFG.accountName})
 
-بعد التحويل ابعت صورة التحويل هنا مع رقم الطلب، وهنأكد ونبدأ الشراء. التوصيل ٣–٤ أسابيع.`,
+ابعت صورة التحويل هنا وهنأكد ونبدأ الشراء. التوصيل ٣–٤ أسابيع.
+لو المنتج خلص أو مش متاح، العربون بيرجعلك كامل.`,
     );
+    await send(chatId, "لما تحوّل، اضغط الزرار ده:", {
+      reply_markup: { inline_keyboard: [[{ text: "✅ دفعت العربون", callback_data: "paid:" + ref }]] },
+    });
     const owner = ENV("OWNER_CHAT_ID");
     if (owner) {
       await send(
