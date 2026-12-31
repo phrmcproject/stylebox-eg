@@ -21,7 +21,7 @@ const CONFIG = {
   // قاعدة الطلبات (Supabase) — مش محتاج تلمسها
   orders: {
     url: "https://erkzwxqkfntjtqmjckwc.supabase.co/rest/v1/orders",
-    anonKey: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImVya3p3eHFrZm50anRxbWpja3djIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTg2ODg5MDQsImV4cCI6MjExNDI2NDkwNH0.qnVXT1P13vNlZ9qZ1hZi_0ab0xAgqGzjf7C-pU6t03M"
+    anonKey: "sb_publishable_lM8ZuQTolV2TD9Mfhb5l5Q_8G7QpFU5"
   },
 
   // بيانات التحويل — استبدل الأرقام دي بأرقامك
