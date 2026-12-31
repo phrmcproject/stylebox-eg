@@ -53,7 +53,12 @@ async function notifyOwner(text, chatId) {
   const owner = ENV("OWNER_CHAT_ID");
   if (!owner) return;
   if (chatId !== undefined && isTestChat(chatId)) return; // silent for test sessions
-  await send(owner, text);
+  const r = await send(owner, text);
+  if (r?.ok) return;
+  // HTML rejected or Telegram error: strip tags and resend so the alert still lands.
+  const plain = String(text).replace(/<[^>]+>/g, "").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+  const r2 = await tg("sendMessage", { chat_id: owner, text: plain, disable_web_page_preview: true });
+  console.log("owner alert fallback", JSON.stringify(r), JSON.stringify(r2).slice(0, 200));
 }
 const catOf = (id) => CATS.find((c) => c.id === id || c.label === id) ?? null;
 
