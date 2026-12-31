@@ -167,15 +167,30 @@ function collectLinks() {
   return [...document.querySelectorAll(".link-input")].map((i) => i.value.trim()).filter(Boolean);
 }
 
-$("addLink").addEventListener("click", () => {
+function addLinkRow(focus = true) {
+  const row = document.createElement("div");
+  row.className = "link-row";
   const input = document.createElement("input");
   input.type = "url";
   input.className = "link-input";
   input.inputMode = "url";
   input.placeholder = "https://www.shein.com/...";
-  $("links").appendChild(input);
-  input.focus();
-});
+  const remove = document.createElement("button");
+  remove.type = "button";
+  remove.className = "remove-link";
+  remove.setAttribute("aria-label", "حذف اللينك");
+  remove.textContent = "×";
+  remove.addEventListener("click", () => {
+    row.remove();
+    if (!document.querySelector(".link-input")) addLinkRow(false);
+  });
+  row.appendChild(input);
+  row.appendChild(remove);
+  $("links").appendChild(row);
+  if (focus) input.focus();
+}
+
+$("addLink").addEventListener("click", () => addLinkRow());
 
 /* ---------- order submit ---------- */
 const form = $("orderForm");

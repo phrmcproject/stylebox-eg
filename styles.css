@@ -114,7 +114,11 @@ select{appearance:none;-webkit-appearance:none;background-image:url("data:image/
 .steps p{margin:0;font-size:13.5px;color:var(--muted)}
 
 /* order form */
-.link-input{margin-bottom:8px}
+.link-row{display:flex;align-items:center;gap:8px;margin-bottom:8px}
+.link-row .link-input{margin-bottom:0;flex:1}
+.remove-link{flex:0 0 42px;width:42px;height:50px;border-radius:12px;border:1px solid var(--line);background:#fff;
+  color:#9B1C1C;font-size:18px;line-height:1;cursor:pointer;font-family:inherit}
+.remove-link:hover{border-color:#9B1C1C}
 .add-link{background:#fff;border:1px dashed var(--line);color:var(--accent);font-family:inherit;font-weight:700;font-size:13.5px;
   border-radius:12px;padding:10px 14px;width:100%;cursor:pointer}
 .add-link:hover{border-color:var(--accent)}

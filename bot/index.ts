@@ -1,11 +1,10 @@
-// Telegram bot for ستايل بوكس / KOKO — SHEIN → Egypt concierge
-// Supabase Edge Function (Deno). No imports: plain fetch.
+// Telegram bot — KOKO / SHEIN → Egypt concierge
+// Supabase Edge Function (Deno). Plain fetch, no imports.
 // Env: TELEGRAM_BOT_TOKEN, SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, OWNER_CHAT_ID, SETUP_KEY, TELEGRAM_WEBHOOK_SECRET
 //
-// Flow: customer sends a SHEIN link -> we park the session as "awaiting_price"
-// and the operator (Instinct) looks up the real price on SHEIN, then calls
-//   POST ?action=quote  {"chat_id": ..., "price_usd": 18.5}
-// which resumes the flow (category buttons -> breakdown -> details -> order).
+// Customer: sends a SHEIN link -> session parks as "awaiting_price" and the operator is alerted.
+// Operator (Instinct): POST ?action=quote {chat_id, price_usd, category, colors[], sizes[]}
+//   -> customer picks colour/size, then sees the cart with "add another item" / "checkout".
 
 const CFG = {
   fx: 53,
@@ -19,14 +18,15 @@ const CFG = {
 
 const CATS = [
   { id: "clothing", label: "ملابس", duty: 40 },
-  { id: "shoes", label: "أحذية وشنط", duty: 60 },
-  { id: "acc", label: "إكسسوارات", duty: 40 },
-  { id: "beauty", label: "مستحضرات تجميل", duty: 45 },
+  { id: "shoes_bags", label: "أحذية وشنط", duty: 60 },
+  { id: "accessories", label: "إكسسوارات", duty: 40 },
+  { id: "cosmetics", label: "مستحضرات تجميل", duty: 45 },
   { id: "home", label: "مستلزمات منزلية", duty: 40 },
   { id: "kids", label: "أطفال ولعب", duty: 40 },
 ];
 
 const ENV = (k) => Deno.env.get(k) ?? "";
+const catOf = (id) => CATS.find((c) => c.id === id || c.label === id) ?? null;
 
 function quote(priceUsd, cat) {
   const goods = priceUsd * CFG.fx;
@@ -56,7 +56,7 @@ async function tg(method, body) {
 const send = (chat_id, text, extra = {}) =>
   tg("sendMessage", { chat_id, text, parse_mode: "HTML", disable_web_page_preview: true, ...extra });
 
-// ---- storage (Supabase REST) ----
+// ---- storage ----
 const REST = () => `${ENV("SUPABASE_URL")}/rest/v1`;
 const H = () => ({
   apikey: ENV("SUPABASE_SERVICE_ROLE_KEY"),
@@ -86,54 +86,6 @@ async function patchSession(chatId, patch) {
   });
 }
 
-async function pendingAll() {
-  const [tgRows, siteRows] = await Promise.all([
-    fetch(`${REST()}/bot_sessions?status=eq.awaiting_price&select=chat_id,link,requested_at&order=requested_at.asc`, { headers: H() })
-      .then((r) => r.json()).catch(() => []),
-    fetch(`${REST()}/site_requests?status=eq.awaiting_price&select=ref,name,phone,city,address,link,category,note,created_at&order=created_at.asc`, { headers: H() })
-      .then((r) => r.json()).catch(() => []),
-  ]);
-  const tg = (Array.isArray(tgRows) ? tgRows : []).map((r) => ({ source: "telegram", ...r }));
-  const site = (Array.isArray(siteRows) ? siteRows : []).map((r) => ({ source: "site", ...r, requested_at: r.created_at }));
-  return [...tg, ...site];
-}
-
-const waLink = (phone, text) => {
-  const digits = String(phone).replace(/[^0-9]/g, "").replace(/^0/, "");
-  return `https://wa.me/20${digits}?text=${encodeURIComponent(text)}`;
-};
-
-async function quoteSite(ref, priceUsd, category, colors, sizes) {
-  const cat = CATS.find((c) => c.id === category || c.label === category) ?? CATS[0];
-  const q = quote(priceUsd, cat);
-  const r = await fetch(`${REST()}/site_requests?ref=eq.${encodeURIComponent(ref)}`, {
-    method: "PATCH",
-    headers: { ...H(), Prefer: "return=representation" },
-    body: JSON.stringify({
-      status: "priced",
-      price_usd: priceUsd,
-      priced_at: new Date().toISOString(),
-      total_egp: Math.round(q.total),
-      deposit_egp: Math.round(q.deposit),
-    }),
-  });
-  const rows = await r.json();
-  const row = Array.isArray(rows) ? rows[0] : null;
-  if (!row) return { ok: false, error: "request not found" };
-  const msg = `أهلاً ${row.name}، بخصوص طلبك من SHEIN (${ref}):\nسعر المنتج $${priceUsd}\nالإجمالي التقديري شامل الشحن والجمارك: ${egp(q.total)}\nالعربون (٢٥٪): ${egp(q.deposit)} — الباقي عند الاستلام.\nتحب نكمل؟`;
-  return {
-    ok: true,
-    source: "site",
-    ref,
-    name: row.name,
-    phone: row.phone,
-    total_egp: Math.round(q.total),
-    deposit_egp: Math.round(q.deposit),
-    whatsapp: waLink(row.phone, msg),
-    message: msg,
-  };
-}
-
 const clearSession = (chatId) =>
   fetch(`${REST()}/bot_sessions?chat_id=eq.${chatId}`, { method: "DELETE", headers: H() });
 
@@ -147,21 +99,29 @@ async function saveOrder(o) {
   return (await r.json())[0];
 }
 
-// ---- copy ----
-const WELCOME = `أهلاً بيك في <b>SHEIN BY KOKO</b> 👋
-بنطلب لك أي حاجة من SHEIN وتستلمها في مصر بسعر نهائي بالجنيه، شامل الشحن والجمارك.
+// ---- cart maths ----
+const itemTotal = (it) => quote(it.price, catOf(it.cat) ?? CATS[0]).total;
 
-ابعتلينك لينك المنتج من SHEIN، وهنراجع السعر الحقيقي عليه ونسعّرلك الطلب في دقائق.`;
+function cartTotals(items) {
+  const total = items.reduce((sum, it) => sum + itemTotal(it), 0);
+  return { total, deposit: total * (CFG.depositPct / 100), balance: total * (1 - CFG.depositPct / 100) };
+}
 
-const HELP = `<b>إزاي بنشتغل</b>
-١. تبعت لينك المنتج من SHEIN.
-٢. نراجع السعر الحقيقي على SHEIN ونسعّرلك الإجمالي بالجنيه شامل الشحن والجمارك وخدمتنا.
-٣. تبعت بياناتك (الاسم، الموبايل، المحافظة، العنوان).
-٤. تدفع عربون ٢٥٪ إنستاباي أو فودافون كاش، والباقي عند الاستلام.
-٥. التوصيل ٣–٤ أسابيع.
+function itemLine(it, i) {
+  const bits = [it.color, it.size].filter(Boolean).join(" · ");
+  return `${i + 1}) ${catOf(it.cat)?.label ?? "منتج"} — $${it.price}${bits ? " · " + bits : ""} — ${egp(itemTotal(it))}`;
+}
 
-/start للبدء من جديد · /cancel للإلغاء`;
+function cartText(items) {
+  const t = cartTotals(items);
+  return `<b>سلة الطلب</b>
+${items.map(itemLine).join("\n")}
 
+الإجمالي: <b>${egp(t.total)}</b>
+العربون (٢٥٪): <b>${egp(t.deposit)}</b> — الباقي عند الاستلام`;
+}
+
+// ---- keyboards ----
 const catKeyboard = () => {
   const rows = [];
   for (let i = 0; i < CATS.length; i += 2) {
@@ -178,30 +138,21 @@ const optionKeyboard = (prefix, items) => {
   return { inline_keyboard: rows };
 };
 
+const cartKeyboard = (items = []) => {
+  const rows = items.map((it, i) => [{
+    text: `🗑 حذف ${i + 1}) ${catOf(it.cat)?.label ?? "منتج"}`,
+    callback_data: "del:" + i,
+  }]);
+  rows.push([
+    { text: "➕ أضف صنف جديد للسلة", callback_data: "add" },
+    { text: "✅ إتمام الطلب", callback_data: "done" },
+  ]);
+  return { inline_keyboard: rows };
+};
+
 const confirmKeyboard = () => ({
   inline_keyboard: [[{ text: "✅ تأكيد الطلب", callback_data: "ok" }, { text: "❌ إلغاء", callback_data: "no" }]],
 });
-
-function picksLine(data) {
-  const bits = [];
-  if (data?.color) bits.push("اللون: " + data.color);
-  if (data?.size) bits.push("المقاس: " + data.size);
-  return bits.length ? bits.join(" · ") + "\n" : "";
-}
-
-function breakdownText(cat, price, header, data) {
-  const q = quote(price, cat);
-  return `${header ? header + "\n\n" : ""}<b>${cat.label}</b> — $${price}
-${picksLine(data)}
-سعر المنتج: ${egp(q.goods)}
-الشحن الدولي (تقديري): ${egp(q.ship)}
-الجمارك والضريبة: ${egp(q.customs)}
-خدمتنا (${CFG.marginPct}٪): ${egp(q.margin)}
-<b>الإجمالي: ${egp(q.total)}</b>
-العربون (٢٥٪): <b>${egp(q.deposit)}</b> — الباقي عند الاستلام
-
-السعر تقديري وبنأكده قبل الشراء.`;
-}
 
 const orderRef = () => {
   const d = new Date();
@@ -210,58 +161,146 @@ const orderRef = () => {
     String(Math.floor(1000 + Math.random() * 9000));
 };
 
+const WELCOME = `أهلاً بيك في <b>SHEIN BY KOKO</b> 👋
+بنطلب لك أي حاجة من SHEIN وتستلمها في مصر بسعر نهائي بالجنيه، شامل الشحن والجمارك.
+
+ابعتلينك أول منتج، وتقدر تضيف أكتر من صنف في نفس الطلب.`;
+
+const HELP = `<b>إزاي بنشتغل</b>
+١. تبعت لينك المنتج من SHEIN.
+٢. نراجع السعر الحقيقي عليه ونسعّره لك بالجنيه شامل الشحن والجمارك.
+٣. تختار اللون والمقاس لو موجودين، وتقدر تضيف صنف تاني للسلة.
+٤. تبعت بياناتك (الاسم، الموبايل، المحافظة، العنوان).
+٥. تدفع عربون ٢٥٪ إنستاباي أو فودافون كاش، والباقي عند الاستلام.
+
+/start للبدء من جديد · /cancel للإلغاء`;
+
+// ---- cart finalisation ----
+async function finalizeItem(chatId, s) {
+  const data = s.data ?? {};
+  const items = [...(data.items ?? [])];
+  if (data.cur?.price) items.push(data.cur);
+  await saveSession(chatId, { step: "cart", status: "active", data: { ...data, items, cur: null } });
+  await send(chatId, cartText(items) + "\n\nتحب تضيف صنف تاني، تحذف حاجة، ولا نكمل؟", { reply_markup: cartKeyboard(items) });
+  return items;
+}
+
 // ---- operator actions ----
 async function adminQuote(chatId, priceUsd, categoryId, colors, sizes) {
   const s = await getSession(chatId);
   if (!s) return { ok: false, error: "no session" };
   const data = s.data ?? {};
-  const cat = categoryId ? CATS.find((c) => c.id === categoryId || c.label === categoryId) : null;
+  const cat = categoryId ? catOf(categoryId) : null;
+  const cur = {
+    link: s.link ?? data.cur?.link ?? null,
+    price: priceUsd,
+    cat: cat ? cat.id : null,
+    colors: Array.isArray(colors) && colors.length ? colors.map(String) : null,
+    sizes: Array.isArray(sizes) && sizes.length ? sizes.map(String) : null,
+  };
 
-  if (cat) {
-    const col = Array.isArray(colors) && colors.length ? colors.map(String) : null;
-    const siz = Array.isArray(sizes) && sizes.length ? sizes.map(String) : null;
-    const nextStep = col ? "color" : siz ? "size" : "name";
+  if (!cat) {
+    // fallback: let the customer pick the category, then continue
     await patchSession(chatId, {
-      step: nextStep,
-      status: "active",
-      price_usd: priceUsd,
-      priced_at: new Date().toISOString(),
-      data: { ...data, cat: cat.id, price: priceUsd, colors: col, sizes: siz },
+      step: "category", status: "active", price_usd: priceUsd,
+      priced_at: new Date().toISOString(), data: { ...data, cur },
     });
-    const q = quote(priceUsd, cat);
-    const head = "راجعنا المنتج ✅ السعر على SHEIN: $" + priceUsd;
-    if (col) {
-      await send(chatId, head + "\nاختار اللون:", { reply_markup: optionKeyboard("col:", col) });
-    } else if (siz) {
-      await send(chatId, head + "\nاختار المقاس:", { reply_markup: optionKeyboard("size:", siz) });
-    } else {
-      await send(chatId, breakdownText(cat, priceUsd, head, {}) + "\n\nدلوقتي اكتب <b>اسمك بالكامل</b>.");
-    }
-    return {
-      ok: true, chat_id: chatId, price_usd: priceUsd, category: cat.id,
-      colors: col, sizes: siz, next_step: nextStep,
-      total_egp: Math.round(q.total), deposit_egp: Math.round(q.deposit),
-    };
+    await send(chatId, `راجعنا المنتج ✅ السعر على SHEIN: <b>$${priceUsd}</b>`, { reply_markup: catKeyboard() });
+    return { ok: true, chat_id: chatId, price_usd: priceUsd, next_step: "category" };
   }
 
-  await patchSession(chatId, { step: "category", status: "active", price_usd: priceUsd, priced_at: new Date().toISOString() });
-  const q = quote(priceUsd, CATS[0]);
-  await send(
-    chatId,
-    `راجعنا المنتج ✅ السعر على SHEIN: <b>$${priceUsd}</b>`,
-    { reply_markup: catKeyboard() },
-  );
-  return { ok: true, chat_id: chatId, price_usd: priceUsd, total_egp: Math.round(q.total) };
+  const nextStep = cur.colors ? "color" : cur.sizes ? "size" : "cart";
+  await patchSession(chatId, {
+    step: nextStep, status: "active", price_usd: priceUsd,
+    priced_at: new Date().toISOString(), data: { ...data, cur },
+  });
+  const head = `راجعنا المنتج ✅ السعر على SHEIN: <b>$${priceUsd}</b>`;
+  const q = quote(priceUsd, cat);
+
+  if (cur.colors) {
+    await send(chatId, head + "\nاختار اللون:", { reply_markup: optionKeyboard("col:", cur.colors) });
+  } else if (cur.sizes) {
+    await send(chatId, head + "\nاختار المقاس:", { reply_markup: optionKeyboard("size:", cur.sizes) });
+  } else {
+    const items = await finalizeItem(chatId, { ...s, data: { ...data, cur } });
+    return {
+      ok: true, chat_id: chatId, price_usd: priceUsd, category: cat.id,
+      next_step: "cart", items: items.length,
+      total_egp: Math.round(cartTotals(items).total), deposit_egp: Math.round(cartTotals(items).deposit),
+    };
+  }
+  return {
+    ok: true, chat_id: chatId, price_usd: priceUsd, category: cat.id, next_step: nextStep,
+    colors: cur.colors, sizes: cur.sizes,
+    total_egp: Math.round(q.total), deposit_egp: Math.round(q.deposit),
+  };
 }
 
 async function adminReject(chatId, reason) {
+  const s = await getSession(chatId);
+  const items = s?.data?.items ?? [];
+  if (items.length) {
+    // keep the cart, drop only the item being quoted
+    await patchSession(chatId, { step: "cart", status: "active", data: { ...(s?.data ?? {}), cur: null } });
+    await send(chatId, `معلش، الصنف ده مش متاح${reason ? ": " + reason : ""}. سلة طلبك زي ما هي:`, { reply_markup: cartKeyboard(items) });
+    await send(chatId, cartText(items));
+    return { ok: true, chat_id: chatId, kept_items: items.length };
+  }
   await clearSession(chatId);
-  await send(
-    chatId,
-    `معلش، المنتج ده مش متاح للطلب دلوقتي${reason ? ": " + reason : ""}.
-لو عندك لينك تاني ابعتهولي وأنا أسعّره لك على طول.`,
-  );
+  await send(chatId, `معلش، المنتج ده مش متاح للطلب دلوقتي${reason ? ": " + reason : ""}.\nلو عندك لينك تاني ابعتهولي.`);
   return { ok: true, chat_id: chatId };
+}
+
+const waLink = (phone, text) => {
+  const digits = String(phone).replace(/[^0-9]/g, "").replace(/^0/, "");
+  return `https://wa.me/20${digits}?text=${encodeURIComponent(text)}`;
+};
+
+async function quoteSite(ref, priceUsd, category, colors, sizes, items) {
+  const r0 = await fetch(`${REST()}/site_requests?ref=eq.${encodeURIComponent(ref)}&select=*`, { headers: H() });
+  const row = (await r0.json())?.[0];
+  if (!row) return { ok: false, error: "request not found" };
+
+  // multi-item quote when the operator sends a priced list, otherwise one item
+  const priced = Array.isArray(items) && items.length
+    ? items.map((it) => ({
+      link: it.link ?? row.link,
+      price: Number(it.price_usd),
+      cat: catOf(it.category)?.id ?? catOf(row.category)?.id ?? "clothing",
+      color: it.color ?? null,
+      size: it.size ?? null,
+    })).filter((it) => it.price > 0)
+    : [{
+      link: row.link,
+      price: priceUsd,
+      cat: catOf(category)?.id ?? catOf(row.category)?.id ?? "clothing",
+      color: null,
+      size: null,
+    }];
+
+  const total = priced.reduce((s, it) => s + itemTotal(it), 0);
+  const deposit = total * (CFG.depositPct / 100);
+
+  await fetch(`${REST()}/site_requests?ref=eq.${encodeURIComponent(ref)}`, {
+    method: "PATCH",
+    headers: { ...H(), Prefer: "return=minimal" },
+    body: JSON.stringify({
+      status: "priced",
+      price_usd: priced.reduce((s, it) => s + it.price, 0),
+      priced_at: new Date().toISOString(),
+      total_egp: Math.round(total),
+      deposit_egp: Math.round(deposit),
+      items: priced,
+    }),
+  });
+
+  const lines = priced.map((it, i) => itemLine({ ...it, price: it.price }, i)).join("\n");
+  const msg = `أهلاً ${row.name}، بخصوص طلبك من SHEIN (${ref}):\n${lines}\n\nالإجمالي التقديري: ${egp(total)}\nالعربون (٢٥٪): ${egp(deposit)} — الباقي عند الاستلام.\nتحب نكمل؟`;
+  return {
+    ok: true, source: "site", ref, name: row.name, phone: row.phone,
+    items: priced.length, total_egp: Math.round(total), deposit_egp: Math.round(deposit),
+    whatsapp: waLink(row.phone, msg), message: msg,
+  };
 }
 
 // ---- update handling ----
@@ -272,9 +311,10 @@ async function handleUpdate(u) {
   const chatId = msg.chat.id;
   const text = msg.text.trim();
   const s = await getSession(chatId);
+  const data = s?.data ?? {};
 
   if (text === "/start") {
-    await saveSession(chatId, { step: "link", status: "active", data: {} });
+    await saveSession(chatId, { step: "link", status: "active", data: { items: [], cur: null } });
     return send(chatId, WELCOME);
   }
   if (text === "/help") return send(chatId, HELP);
@@ -283,8 +323,8 @@ async function handleUpdate(u) {
     return send(chatId, "تم الإلغاء. ابعت /start لو عايز تبدأ من جديد.");
   }
   if (!s) {
-    await saveSession(chatId, { step: "link", status: "active", data: {} });
-    return send(chatId, "ابعتلينك لينك المنتج من SHEIN وأنا أسعّره لك، أو /help.");
+    await saveSession(chatId, { step: "link", status: "active", data: { items: [], cur: null } });
+    return send(chatId, "ابعتلينك المنتج من SHEIN وأنا أسعّره لك، أو /help.");
   }
 
   switch (s.step) {
@@ -292,61 +332,54 @@ async function handleUpdate(u) {
       if (!/shein\./i.test(text) || !/^https?:\/\//i.test(text)) {
         return send(chatId, "اللينك لازم يكون من SHEIN ويبدأ بـ https. جرّب تاني.");
       }
-      const data = { ...(s.data ?? {}), link: text };
       await saveSession(chatId, {
-        step: "awaiting_price",
-        status: "awaiting_price",
-        link: text,
-        data,
-        requested_at: new Date().toISOString(),
-        price_usd: null,
+        step: "awaiting_price", status: "awaiting_price", link: text,
+        requested_at: new Date().toISOString(), price_usd: null,
+        data: { ...data, cur: { link: text } },
       });
-      await send(
-        chatId,
-        "وصلني اللينك ✅\nبراجع السعر الحقيقي عليه على SHEIN وأرد عليك بالسعر النهائي بالجنيه في دقائق (مش هتحتاج تعمل حاجة).",
-      );
+      await send(chatId, "وصلني اللينك ✅\nبراجع السعر الحقيقي عليه على SHEIN وأرد عليك بالسعر النهائي في دقائق.");
       const owner = ENV("OWNER_CHAT_ID");
-      if (owner) {
-        await send(owner, `🔎 <b>طلب سعر جديد</b>\n${text}\nchat_id: <code>${chatId}</code>`);
-      }
+      if (owner) await send(owner, `🔎 <b>طلب سعر جديد</b>\n${text}\nchat_id: <code>${chatId}</code>`);
       return;
     }
-    case "awaiting_price": {
-      return send(chatId, "براجع السعر حالًا، هبعتلك السعر النهائي في دقائق 🙏");
+    case "awaiting_price":
+      return send(chatId, "براجع السعر حالًا، هبعتلك في دقائق 🙏");
+    case "cart": {
+      if (/تمام|اكمل|إتمام|اتمام|checkout/i.test(text)) {
+        await saveSession(chatId, { step: "name" });
+        return send(chatId, "تمام ✅ اكتب <b>اسمك بالكامل</b>.");
+      }
+      return send(chatId, "اختار: تضيف صنف تاني، تحذف حاجة، ولا نكمل؟", { reply_markup: cartKeyboard(data.items ?? []) });
     }
     case "name": {
       if (text.length < 3) return send(chatId, "اكتب الاسم بالكامل.");
-      await saveSession(chatId, { step: "phone", data: { ...(s.data ?? {}), name: text } });
+      await saveSession(chatId, { step: "phone", data: { ...data, name: text } });
       return send(chatId, "اكتب رقم موبايلك المصري (١١ رقم يبدأ بـ 01).");
     }
     case "phone": {
       const phone = text.replace(/[\s-]/g, "");
       if (!/^01[0125][0-9]{8}$/.test(phone)) return send(chatId, "الرقم مش صحيح. اكتبه بالشكل ده: 01xxxxxxxxx");
-      await saveSession(chatId, { step: "city", data: { ...(s.data ?? {}), phone } });
+      await saveSession(chatId, { step: "city", data: { ...data, phone } });
       return send(chatId, "اكتب اسم المحافظة.");
     }
     case "city": {
-      await saveSession(chatId, { step: "address", data: { ...(s.data ?? {}), city: text } });
+      await saveSession(chatId, { step: "address", data: { ...data, city: text } });
       return send(chatId, "اكتب العنوان بالتفصيل: الشارع، رقم العمارة، الدور، الشقة، وأقرب علامة مميزة.");
     }
     case "address": {
       if (text.length < 10) return send(chatId, "اكتب العنوان بالتفصيل أكتر.");
-      const data = { ...(s.data ?? {}), address: text };
-      await saveSession(chatId, { step: "confirm", data });
-      const cat = CATS.find((c) => c.id === data.cat) ?? CATS[0];
-      const q = quote(data.price, cat);
+      const next = { ...data, address: text };
+      await saveSession(chatId, { step: "confirm", data: next });
+      const t = cartTotals(next.items ?? []);
       return send(
         chatId,
-        `<b>ملخص الطلب</b>
-المنتج: ${cat.label} — $${data.price}
-${picksLine(data)}الاسم: ${data.name}
-الموبايل: ${data.phone}
-المحافظة: ${data.city}
-العنوان: ${data.address}
+        `${cartText(next.items ?? [])}
 
-الإجمالي التقديري: <b>${egp(q.total)}</b>
-العربون (٢٥٪): <b>${egp(q.deposit)}</b>
-الباقي عند الاستلام: ${egp(q.balance)}`,
+<b>بياناتك</b>
+الاسم: ${next.name}
+الموبايل: ${next.phone}
+المحافظة: ${next.city}
+العنوان: ${next.address}`,
         { reply_markup: confirmKeyboard() },
       );
     }
@@ -361,41 +394,70 @@ async function handleCallback(cq) {
   const data = s?.data ?? {};
 
   if (cq.data.startsWith("cat:")) {
-    const cat = CATS.find((c) => c.id === cq.data.slice(4)) ?? CATS[0];
-    const price = s?.price_usd ?? data.price;
-    if (!price) {
-      await tg("answerCallbackQuery", { callback_query_id: cq.id, text: "لحظة، بنراجع السعر" });
-      return send(chatId, "لحظة واحدة، براجع السعر وأرد عليك.");
-    }
-    const q = quote(price, cat);
-    await saveSession(chatId, { step: "name", status: "active", data: { ...data, cat: cat.id, price } });
+    const cat = catOf(cq.data.slice(4)) ?? CATS[0];
+    const cur = { ...(data.cur ?? {}), cat: cat.id };
     await tg("answerCallbackQuery", { callback_query_id: cq.id, text: cat.label });
-    return send(chatId, breakdownText(cat, price) + "\n\nدلوقتي اكتب <b>اسمك بالكامل</b>.");
+    if (cur.colors) {
+      await saveSession(chatId, { step: "color", status: "active", data: { ...data, cur } });
+      return send(chatId, "اختار اللون:", { reply_markup: optionKeyboard("col:", cur.colors) });
+    }
+    if (cur.sizes) {
+      await saveSession(chatId, { step: "size", status: "active", data: { ...data, cur } });
+      return send(chatId, "اختار المقاس:", { reply_markup: optionKeyboard("size:", cur.sizes) });
+    }
+    return finalizeItem(chatId, { ...s, data: { ...data, cur } });
   }
 
   if (cq.data.startsWith("col:") || cq.data.startsWith("size:")) {
     const isColor = cq.data.startsWith("col:");
     const idx = Number(cq.data.split(":")[1]);
-    const list = (isColor ? s?.data?.colors : s?.data?.sizes) ?? [];
+    const list = (isColor ? data.cur?.colors : data.cur?.sizes) ?? [];
     const pick = list[idx];
     if (!pick) {
       await tg("answerCallbackQuery", { callback_query_id: cq.id, text: "اختار من الأزرار" });
       return;
     }
-    const nextData = { ...data, ...(isColor ? { color: pick } : { size: pick }) };
-    const cat = CATS.find((c) => c.id === nextData.cat) ?? CATS[0];
-    const price = s?.price_usd ?? nextData.price;
+    const cur = { ...(data.cur ?? {}), ...(isColor ? { color: pick } : { size: pick }) };
     await tg("answerCallbackQuery", { callback_query_id: cq.id, text: pick });
-
-    if (isColor && Array.isArray(nextData.sizes) && nextData.sizes.length) {
-      await saveSession(chatId, { step: "size", status: "active", data: nextData });
-      return send(chatId, "اختار المقاس:", { reply_markup: optionKeyboard("size:", nextData.sizes) });
+    if (isColor && Array.isArray(cur.sizes) && cur.sizes.length) {
+      await saveSession(chatId, { step: "size", status: "active", data: { ...data, cur } });
+      return send(chatId, "اختار المقاس:", { reply_markup: optionKeyboard("size:", cur.sizes) });
     }
-    await saveSession(chatId, { step: "name", status: "active", data: nextData });
+    return finalizeItem(chatId, { ...s, data: { ...data, cur } });
+  }
+
+  if (cq.data.startsWith("del:")) {
+    const idx = Number(cq.data.split(":")[1]);
+    const items = [...(data.items ?? [])];
+    const removed = items.splice(idx, 1)[0];
+    await tg("answerCallbackQuery", { callback_query_id: cq.id, text: "اتحذف" });
+    if (!items.length) {
+      await saveSession(chatId, { step: "link", status: "active", data: { ...data, items: [], cur: null } });
+      return send(chatId, "شيلنا الصنف وسلتك بقت فاضية. ابعت لينك منتج جديد 👇");
+    }
+    await saveSession(chatId, { step: "cart", status: "active", data: { ...data, items, cur: null } });
     return send(
       chatId,
-      breakdownText(cat, price, "تمام ✅", nextData) + "\n\nدلوقتي اكتب <b>اسمك بالكامل</b>.",
+      `شيلنا ${catOf(removed?.cat)?.label ?? "الصنف"} من السلة.\n\n${cartText(items)}\n\nتحب تضيف صنف تاني، تحذف حاجة، ولا نكمل؟`,
+      { reply_markup: cartKeyboard(items) },
     );
+  }
+
+  if (cq.data === "add") {
+    await tg("answerCallbackQuery", { callback_query_id: cq.id, text: "ابعت اللينك" });
+    await saveSession(chatId, { step: "link", status: "active", data: { ...data, cur: null } });
+    return send(chatId, "ابعت لينك المنتج التاني من SHEIN 👇");
+  }
+
+  if (cq.data === "done") {
+    const items = data.items ?? [];
+    if (!items.length) {
+      await tg("answerCallbackQuery", { callback_query_id: cq.id, text: "السلة فاضية" });
+      return send(chatId, "السلة فاضية، ابعت لينك منتج الأول.");
+    }
+    await tg("answerCallbackQuery", { callback_query_id: cq.id, text: "تمام" });
+    await saveSession(chatId, { step: "name", status: "active" });
+    return send(chatId, "تمام ✅ اكتب <b>اسمك بالكامل</b>.");
   }
 
   if (cq.data === "no") {
@@ -405,9 +467,10 @@ async function handleCallback(cq) {
   }
 
   if (cq.data === "ok") {
-    const cat = CATS.find((c) => c.id === data.cat) ?? CATS[0];
-    const q = quote(data.price, cat);
+    const items = data.items ?? [];
+    const t = cartTotals(items);
     const ref = orderRef();
+    const first = items[0] ?? {};
     try {
       await saveOrder({
         ref,
@@ -415,13 +478,14 @@ async function handleCallback(cq) {
         phone: data.phone,
         city: data.city,
         address: data.address,
-        shein_link: data.link,
-        price_usd: data.price,
-        category: cat.label,
-        total_egp: Math.round(q.total),
-        deposit_egp: Math.round(q.deposit),
-        color: data.color ?? null,
-        size: data.size ?? null,
+        shein_link: first.link ?? null,
+        price_usd: items.reduce((sum, it) => sum + Number(it.price ?? 0), 0),
+        category: items.map((it) => catOf(it.cat)?.label ?? "منتج").join(" + "),
+        color: first.color ?? null,
+        size: first.size ?? null,
+        total_egp: Math.round(t.total),
+        deposit_egp: Math.round(t.deposit),
+        items,
         notes: "telegram bot",
         source: "telegram",
       });
@@ -436,7 +500,7 @@ async function handleCallback(cq) {
       `✅ <b>تم تسجيل طلبك</b>
 رقم الطلب: <code>${ref}</code>
 
-ادفع العربون <b>${egp(q.deposit)}</b> على:
+ادفع العربون <b>${egp(t.deposit)}</b> على:
 • إنستاباي: <code>${CFG.instapay}</code>
 • فودافون كاش: <code>${CFG.vodafoneCash}</code>
 
@@ -449,8 +513,10 @@ async function handleCallback(cq) {
         `🛒 <b>طلب جديد</b> ${ref}
 ${data.name} — ${data.phone}
 ${data.city} — ${data.address}
-${cat.label} $${data.price}${data.color ? " · " + data.color : ""}${data.size ? " · " + data.size : ""} → ${egp(q.total)} (عربون ${egp(q.deposit)})
-${data.link}`,
+
+${items.map(itemLine).join("\n")}
+
+الإجمالي: ${egp(t.total)} · عربون ${egp(t.deposit)}`,
       );
     }
   }
@@ -460,7 +526,6 @@ Deno.serve(async (req) => {
   const url = new URL(req.url);
   const action = url.searchParams.get("action");
 
-  // ---- operator/admin endpoints (guarded by SETUP_KEY) ----
   if (action) {
     if (!ENV("SETUP_KEY") || req.headers.get("x-setup-key") !== ENV("SETUP_KEY")) {
       return new Response("forbidden", { status: 403 });
@@ -474,46 +539,56 @@ Deno.serve(async (req) => {
         allowed_updates: ["message", "callback_query"],
       }));
     }
-    if (action === "pending") return Response.json(await pendingAll());
-    if (action === "quote_site") {
-      const body = await req.json().catch(() => ({}));
-      if (!body.ref || !(body.price_usd > 0)) {
-        return Response.json({ ok: false, error: "ref and price_usd required" }, { status: 400 });
-      }
-      return Response.json(await quoteSite(body.ref, Number(body.price_usd), body.category, body.colors, body.sizes));
-    }
-    if (action === "reject_site") {
-      const body = await req.json().catch(() => ({}));
-      if (!body.ref) return Response.json({ ok: false, error: "ref required" }, { status: 400 });
-      await fetch(`${REST()}/site_requests?ref=eq.${encodeURIComponent(body.ref)}`, {
-        method: "PATCH",
-        headers: { ...H(), Prefer: "return=minimal" },
-        body: JSON.stringify({ status: "rejected", note: body.reason ?? null }),
-      });
-      return Response.json({ ok: true, source: "site", ref: body.ref });
+    if (action === "pending") {
+      const [tgRows, siteRows] = await Promise.all([
+        fetch(`${REST()}/bot_sessions?status=eq.awaiting_price&select=chat_id,link,requested_at&order=requested_at.asc`, { headers: H() })
+          .then((r) => r.json()).catch(() => []),
+        fetch(`${REST()}/site_requests?status=eq.awaiting_price&select=ref,name,phone,city,address,link,category,note,items,created_at&order=created_at.asc`, { headers: H() })
+          .then((r) => r.json()).catch(() => []),
+      ]);
+      return Response.json([
+        ...(Array.isArray(tgRows) ? tgRows : []).map((r) => ({ source: "telegram", ...r })),
+        ...(Array.isArray(siteRows) ? siteRows : []).map((r) => ({ source: "site", ...r, requested_at: r.created_at })),
+      ]);
     }
     if (action === "quote") {
-      const body = await req.json().catch(() => ({}));
-      if (!body.chat_id || !(body.price_usd > 0)) {
+      const b = await req.json().catch(() => ({}));
+      if (!b.chat_id || !(b.price_usd > 0)) {
         return Response.json({ ok: false, error: "chat_id and price_usd required" }, { status: 400 });
       }
-      return Response.json(await adminQuote(body.chat_id, Number(body.price_usd), body.category, body.colors, body.sizes));
+      return Response.json(await adminQuote(b.chat_id, Number(b.price_usd), b.category, b.colors, b.sizes));
     }
-    if (action === "notify") {
-      const body = await req.json().catch(() => ({}));
-      if (!body.chat_id || !body.text) return Response.json({ ok: false, error: "chat_id and text required" }, { status: 400 });
-      const r = await send(body.chat_id, body.text);
-      return Response.json({ ok: r.ok !== false, chat_id: body.chat_id });
+    if (action === "quote_site") {
+      const b = await req.json().catch(() => ({}));
+      if (!b.ref || (!(b.price_usd > 0) && !(Array.isArray(b.items) && b.items.length))) {
+        return Response.json({ ok: false, error: "ref and price_usd (or items) required" }, { status: 400 });
+      }
+      return Response.json(await quoteSite(b.ref, Number(b.price_usd ?? 0), b.category, b.colors, b.sizes, b.items));
     }
     if (action === "reject") {
-      const body = await req.json().catch(() => ({}));
-      if (!body.chat_id) return Response.json({ ok: false, error: "chat_id required" }, { status: 400 });
-      return Response.json(await adminReject(body.chat_id, body.reason));
+      const b = await req.json().catch(() => ({}));
+      if (!b.chat_id) return Response.json({ ok: false, error: "chat_id required" }, { status: 400 });
+      return Response.json(await adminReject(b.chat_id, b.reason));
+    }
+    if (action === "reject_site") {
+      const b = await req.json().catch(() => ({}));
+      if (!b.ref) return Response.json({ ok: false, error: "ref required" }, { status: 400 });
+      await fetch(`${REST()}/site_requests?ref=eq.${encodeURIComponent(b.ref)}`, {
+        method: "PATCH",
+        headers: { ...H(), Prefer: "return=minimal" },
+        body: JSON.stringify({ status: "rejected", note: b.reason ?? null }),
+      });
+      return Response.json({ ok: true, source: "site", ref: b.ref });
+    }
+    if (action === "notify") {
+      const b = await req.json().catch(() => ({}));
+      if (!b.chat_id || !b.text) return Response.json({ ok: false, error: "chat_id and text required" }, { status: 400 });
+      const r = await send(b.chat_id, b.text);
+      return Response.json({ ok: r.ok !== false, chat_id: b.chat_id });
     }
     return Response.json({ ok: false, error: "unknown action" }, { status: 400 });
   }
 
-  // ---- Telegram webhook ----
   const secret = ENV("TELEGRAM_WEBHOOK_SECRET");
   if (secret && req.headers.get("x-telegram-bot-api-secret-token") !== secret) {
     return new Response("forbidden", { status: 403 });
