@@ -21,8 +21,8 @@ Base: `https://erkzwxqkfntjtqmjckwc.supabase.co/functions/v1/telegram-bot`
 Auth header: `x-setup-key` — vault login "StyleBox operator key (x-setup-key)" (site erkzwxqkfntjtqmjckwc.supabase.co).
 
 - `GET ?action=pending` — merged queue. Telegram items: `{source:"telegram", chat_id, link, requested_at}`. Website items: `{source:"site", ref, name, phone, city, address, link, category, note, requested_at}`.
-- `POST ?action=quote` `{"chat_id":…,"price_usd":…}` — Telegram: saves the price, sends the customer the price + category buttons.
-- `POST ?action=quote_site` `{"ref":…,"price_usd":…}` — Website: saves price/total/deposit, returns a ready `whatsapp` link with the quote message for the operator to send.
+- `POST ?action=quote` `{"chat_id":…,"price_usd":…,"category":"clothing","colors":["أسود","نبيتي"],"sizes":["M","L"]}` — Telegram: saves the price and category; with `colors`/`sizes` the customer picks them as buttons (colour then size), then gets the breakdown; without a category the old category buttons are the fallback.
+- `POST ?action=quote_site` `{"ref":…,"price_usd":…,"category":"clothing","colors":[…],"sizes":[…]}` — Website: saves price/total/deposit, returns a ready `whatsapp` link with the quote message for the operator to send.
 - `POST ?action=reject` `{"chat_id":…,"reason":…}` / `POST ?action=reject_site` `{"ref":…}` — close out.
 - `POST ?action=notify` `{"chat_id":…,"text":…}` — one-off message.
 

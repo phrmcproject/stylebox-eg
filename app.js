@@ -85,7 +85,6 @@ function fillCategories(select, selected) {
   });
 }
 fillCategories($("calcCategory"), "clothing");
-fillCategories($("fCategory"), "clothing");
 
 (function fillCities() {
   const sel = $("fCity");
@@ -150,7 +149,6 @@ catSelect.addEventListener("change", recalc);
 
 /* ---------- carry quote into order form ---------- */
 function prefillOrder() {
-  $("fCategory").value = catSelect.value;
   if ($("calcLink").value) $("fLink").value = $("calcLink").value;
 }
 
@@ -210,7 +208,6 @@ form.addEventListener("submit", async (e) => {
     city: $("fCity").value,
     address: $("fAddress").value.trim(),
     link: $("fLink").value.trim(),
-    category: categoryById($("fCategory").value).label,
     note: $("fNotes").value.trim(),
     status: "awaiting_price"
   };

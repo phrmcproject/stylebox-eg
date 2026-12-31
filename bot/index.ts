@@ -103,7 +103,7 @@ const waLink = (phone, text) => {
   return `https://wa.me/20${digits}?text=${encodeURIComponent(text)}`;
 };
 
-async function quoteSite(ref, priceUsd, category) {
+async function quoteSite(ref, priceUsd, category, colors, sizes) {
   const cat = CATS.find((c) => c.id === category || c.label === category) ?? CATS[0];
   const q = quote(priceUsd, cat);
   const r = await fetch(`${REST()}/site_requests?ref=eq.${encodeURIComponent(ref)}`, {
@@ -170,9 +170,38 @@ const catKeyboard = () => {
   return { inline_keyboard: rows };
 };
 
+const optionKeyboard = (prefix, items) => {
+  const rows = [];
+  for (let i = 0; i < items.length; i += 2) {
+    rows.push(items.slice(i, i + 2).map((label, j) => ({ text: label, callback_data: prefix + (i + j) })));
+  }
+  return { inline_keyboard: rows };
+};
+
 const confirmKeyboard = () => ({
   inline_keyboard: [[{ text: "✅ تأكيد الطلب", callback_data: "ok" }, { text: "❌ إلغاء", callback_data: "no" }]],
 });
+
+function picksLine(data) {
+  const bits = [];
+  if (data?.color) bits.push("اللون: " + data.color);
+  if (data?.size) bits.push("المقاس: " + data.size);
+  return bits.length ? bits.join(" · ") + "\n" : "";
+}
+
+function breakdownText(cat, price, header, data) {
+  const q = quote(price, cat);
+  return `${header ? header + "\n\n" : ""}<b>${cat.label}</b> — $${price}
+${picksLine(data)}
+سعر المنتج: ${egp(q.goods)}
+الشحن الدولي (تقديري): ${egp(q.ship)}
+الجمارك والضريبة: ${egp(q.customs)}
+خدمتنا (${CFG.marginPct}٪): ${egp(q.margin)}
+<b>الإجمالي: ${egp(q.total)}</b>
+العربون (٢٥٪): <b>${egp(q.deposit)}</b> — الباقي عند الاستلام
+
+السعر تقديري وبنأكده قبل الشراء.`;
+}
 
 const orderRef = () => {
   const d = new Date();
@@ -182,18 +211,47 @@ const orderRef = () => {
 };
 
 // ---- operator actions ----
-async function adminQuote(chatId, priceUsd) {
+async function adminQuote(chatId, priceUsd, categoryId, colors, sizes) {
   const s = await getSession(chatId);
   if (!s) return { ok: false, error: "no session" };
+  const data = s.data ?? {};
+  const cat = categoryId ? CATS.find((c) => c.id === categoryId || c.label === categoryId) : null;
+
+  if (cat) {
+    const col = Array.isArray(colors) && colors.length ? colors.map(String) : null;
+    const siz = Array.isArray(sizes) && sizes.length ? sizes.map(String) : null;
+    const nextStep = col ? "color" : siz ? "size" : "name";
+    await patchSession(chatId, {
+      step: nextStep,
+      status: "active",
+      price_usd: priceUsd,
+      priced_at: new Date().toISOString(),
+      data: { ...data, cat: cat.id, price: priceUsd, colors: col, sizes: siz },
+    });
+    const q = quote(priceUsd, cat);
+    const head = "راجعنا المنتج ✅ السعر على SHEIN: $" + priceUsd;
+    if (col) {
+      await send(chatId, head + "\nاختار اللون:", { reply_markup: optionKeyboard("col:", col) });
+    } else if (siz) {
+      await send(chatId, head + "\nاختار المقاس:", { reply_markup: optionKeyboard("size:", siz) });
+    } else {
+      await send(chatId, breakdownText(cat, priceUsd, head, {}) + "\n\nدلوقتي اكتب <b>اسمك بالكامل</b>.");
+    }
+    return {
+      ok: true, chat_id: chatId, price_usd: priceUsd, category: cat.id,
+      colors: col, sizes: siz, next_step: nextStep,
+      total_egp: Math.round(q.total), deposit_egp: Math.round(q.deposit),
+    };
+  }
+
   await patchSession(chatId, { step: "category", status: "active", price_usd: priceUsd, priced_at: new Date().toISOString() });
   const q = quote(priceUsd, CATS[0]);
   await send(
     chatId,
-    `راجعنا المنتج ✅ السعر على SHEIN: <b>$${priceUsd}</b>
-هيظهر لك الإجمالي بعد ما تختار نوع المنتج (الجمارك بتختلف بين الملابس والأحذية والتجميل).`,
+    `راجعنا المنتج ✅ السعر على SHEIN: <b>$${priceUsd}</b>`,
     { reply_markup: catKeyboard() },
   );
-  return { ok: true, chat_id: chatId, price_usd: priceUsd, sample_total: Math.round(q.total) };
+  return { ok: true, chat_id: chatId, price_usd: priceUsd, total_egp: Math.round(q.total) };
 }
 
 async function adminReject(chatId, reason) {
@@ -281,7 +339,7 @@ async function handleUpdate(u) {
         chatId,
         `<b>ملخص الطلب</b>
 المنتج: ${cat.label} — $${data.price}
-الاسم: ${data.name}
+${picksLine(data)}الاسم: ${data.name}
 الموبايل: ${data.phone}
 المحافظة: ${data.city}
 العنوان: ${data.address}
@@ -312,19 +370,31 @@ async function handleCallback(cq) {
     const q = quote(price, cat);
     await saveSession(chatId, { step: "name", status: "active", data: { ...data, cat: cat.id, price } });
     await tg("answerCallbackQuery", { callback_query_id: cq.id, text: cat.label });
+    return send(chatId, breakdownText(cat, price) + "\n\nدلوقتي اكتب <b>اسمك بالكامل</b>.");
+  }
+
+  if (cq.data.startsWith("col:") || cq.data.startsWith("size:")) {
+    const isColor = cq.data.startsWith("col:");
+    const idx = Number(cq.data.split(":")[1]);
+    const list = (isColor ? s?.data?.colors : s?.data?.sizes) ?? [];
+    const pick = list[idx];
+    if (!pick) {
+      await tg("answerCallbackQuery", { callback_query_id: cq.id, text: "اختار من الأزرار" });
+      return;
+    }
+    const nextData = { ...data, ...(isColor ? { color: pick } : { size: pick }) };
+    const cat = CATS.find((c) => c.id === nextData.cat) ?? CATS[0];
+    const price = s?.price_usd ?? nextData.price;
+    await tg("answerCallbackQuery", { callback_query_id: cq.id, text: pick });
+
+    if (isColor && Array.isArray(nextData.sizes) && nextData.sizes.length) {
+      await saveSession(chatId, { step: "size", status: "active", data: nextData });
+      return send(chatId, "اختار المقاس:", { reply_markup: optionKeyboard("size:", nextData.sizes) });
+    }
+    await saveSession(chatId, { step: "name", status: "active", data: nextData });
     return send(
       chatId,
-      `<b>${cat.label}</b> — $${price}
-
-سعر المنتج: ${egp(q.goods)}
-الشحن الدولي (تقديري): ${egp(q.ship)}
-الجمارك والضريبة: ${egp(q.customs)}
-خدمتنا (${CFG.marginPct}٪): ${egp(q.margin)}
-<b>الإجمالي: ${egp(q.total)}</b>
-العربون (٢٥٪): <b>${egp(q.deposit)}</b> — الباقي عند الاستلام
-
-السعر تقديري وبنأكده قبل الشراء.
-دلوقتي اكتب <b>اسمك بالكامل</b>.`,
+      breakdownText(cat, price, "تمام ✅", nextData) + "\n\nدلوقتي اكتب <b>اسمك بالكامل</b>.",
     );
   }
 
@@ -350,6 +420,8 @@ async function handleCallback(cq) {
         category: cat.label,
         total_egp: Math.round(q.total),
         deposit_egp: Math.round(q.deposit),
+        color: data.color ?? null,
+        size: data.size ?? null,
         notes: "telegram bot",
         source: "telegram",
       });
@@ -377,7 +449,7 @@ async function handleCallback(cq) {
         `🛒 <b>طلب جديد</b> ${ref}
 ${data.name} — ${data.phone}
 ${data.city} — ${data.address}
-${cat.label} $${data.price} → ${egp(q.total)} (عربون ${egp(q.deposit)})
+${cat.label} $${data.price}${data.color ? " · " + data.color : ""}${data.size ? " · " + data.size : ""} → ${egp(q.total)} (عربون ${egp(q.deposit)})
 ${data.link}`,
       );
     }
@@ -408,7 +480,7 @@ Deno.serve(async (req) => {
       if (!body.ref || !(body.price_usd > 0)) {
         return Response.json({ ok: false, error: "ref and price_usd required" }, { status: 400 });
       }
-      return Response.json(await quoteSite(body.ref, Number(body.price_usd), body.category));
+      return Response.json(await quoteSite(body.ref, Number(body.price_usd), body.category, body.colors, body.sizes));
     }
     if (action === "reject_site") {
       const body = await req.json().catch(() => ({}));
@@ -425,7 +497,7 @@ Deno.serve(async (req) => {
       if (!body.chat_id || !(body.price_usd > 0)) {
         return Response.json({ ok: false, error: "chat_id and price_usd required" }, { status: 400 });
       }
-      return Response.json(await adminQuote(body.chat_id, Number(body.price_usd)));
+      return Response.json(await adminQuote(body.chat_id, Number(body.price_usd), body.category, body.colors, body.sizes));
     }
     if (action === "notify") {
       const body = await req.json().catch(() => ({}));
