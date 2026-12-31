@@ -289,6 +289,7 @@ async function resolveItem(it) {
   const raw = it.link ? String(it.link).trim() : null;
   let link = null;
   let title = it.title ?? null;
+  let productId = null;
   if (raw) {
     const withScheme = /^https?:\/\//i.test(raw) ? raw : "https://" + raw;
     link = normalizeProductUrl(withScheme);
@@ -307,7 +308,7 @@ async function resolveItem(it) {
         } else {
           const m = body.match(/goods_id(?:%22%3A%22|"?\s*[:=]\s*"?)(\d{6,})/) ||
             body.match(/product_id(?:%22%3A%22|"?\s*[:=]\s*"?)(\d{6,})/);
-          if (m) link = `https://www.shein.com/p-${m[1]}.html`;
+          if (m) productId = m[1];
         }
         if (!title) {
           const t = body.match(/<title>([^<]{10,300})<\/title>/i);
@@ -316,7 +317,7 @@ async function resolveItem(it) {
       } catch (_) {}
     }
   }
-  return { link, title };
+  return { link, title, product_id: productId };
 }
 
 // One entry per item: exactly what the operator needs to place the SHEIN order.
@@ -326,6 +327,7 @@ async function readyItems(items) {
   return src.map((it, i) => ({
     n: i + 1,
     title: resolved[i].title,
+    product_id: resolved[i].product_id ?? null,
     link: resolved[i].link,
     color: it.color ?? null,
     size: it.size ?? null,
