@@ -864,6 +864,13 @@ async function handleCallback(cq) {
 
   if (cq.data.startsWith("paid:")) {
     const ref = cq.data.slice(5);
+    // Old messages still carry this button. While payment details are placeholders, nothing should be transferred.
+    if (!CFG.paymentsLive) {
+      await tg("answerCallbackQuery", { callback_query_id: cq.id, text: "استنى" });
+      await send(chatId, `استنى شوية 🙏\n💳 ${CFG.holdLine}\nهنبعتلك تفاصيل الدفع الرسمية على نفس المحادثة.`);
+      await notifyOwner(`⚠️ عميل ضغط "دفعت العربون" — طلب ${ref} (chat_id: ${chatId}) — ومفيش تفاصيل دفع اتبعتت له.`, chatId);
+      return;
+    }
     await tg("answerCallbackQuery", { callback_query_id: cq.id, text: "تم" });
     await send(chatId, `تم ✅ هنراجع التحويل ونبعتلك تأكيد خلال ساعتين. رقم طلبك ${ref}.`);
     await notifyOwner(`💰 <b>العميل بيقول إنه حوّل العربون</b> — طلب ${ref} (chat_id: ${chatId}). راجع التحويل.`, chatId);
