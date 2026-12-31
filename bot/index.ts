@@ -44,6 +44,17 @@ const CATS = [
 ];
 
 const ENV = (k) => Deno.env.get(k) ?? "";
+
+// Test traffic must never reach the owner's chat.
+const TEST_IDS = (ENV("TEST_CHAT_IDS") ?? "").split(",").map((x) => Number(x.trim())).filter((n) => n > 0);
+const isTestChat = (chatId) => Number(chatId) < 1000000 || TEST_IDS.includes(Number(chatId));
+
+async function notifyOwner(text, chatId) {
+  const owner = ENV("OWNER_CHAT_ID");
+  if (!owner) return;
+  if (chatId !== undefined && isTestChat(chatId)) return; // silent for test sessions
+  await send(owner, text);
+}
 const catOf = (id) => CATS.find((c) => c.id === id || c.label === id) ?? null;
 
 function quote(priceUsd, cat) {
@@ -417,8 +428,7 @@ async function handleUpdate(u) {
 حد من فريقنا هيشوف السعر والألوان والمقاسات ويرد عليك ${CFG.replyWindow}.
 (مواعيدنا ${CFG.hours}، ولو بعت بعدها هنرد عليك الصبح.)`,
       );
-      const owner = ENV("OWNER_CHAT_ID");
-      if (owner) await send(owner, `🔎 <b>طلب سعر جديد</b>\n${url}\nchat_id: <code>${chatId}</code>`);
+      await notifyOwner(`🔎 <b>طلب سعر جديد</b>\n${url}\nchat_id: <code>${chatId}</code>`, chatId);
       return;
     }
     case "awaiting_price":
@@ -561,8 +571,7 @@ async function handleCallback(cq) {
     const ref = cq.data.slice(5);
     await tg("answerCallbackQuery", { callback_query_id: cq.id, text: "تم" });
     await send(chatId, `تم ✅ هنراجع التحويل ونبعتلك تأكيد خلال ساعتين. رقم طلبك ${ref}.`);
-    const owner = ENV("OWNER_CHAT_ID");
-    if (owner) await send(owner, `💰 <b>العميل بيقول إنه حوّل العربون</b> — طلب ${ref} (chat_id: ${chatId}). راجع التحويل.`);
+    await notifyOwner(`💰 <b>العميل بيقول إنه حوّل العربون</b> — طلب ${ref} (chat_id: ${chatId}). راجع التحويل.`, chatId);
     return;
   }
 
@@ -621,10 +630,8 @@ async function handleCallback(cq) {
     await send(chatId, "لما تحوّل، اضغط الزرار ده:", {
       reply_markup: { inline_keyboard: [[{ text: "✅ دفعت العربون", callback_data: "paid:" + ref }]] },
     });
-    const owner = ENV("OWNER_CHAT_ID");
-    if (owner) {
-      await send(
-        owner,
+    {
+      await notifyOwner(
         `🛒 <b>طلب جديد</b> ${ref}
 ${data.name} — ${data.phone}
 ${data.city} — ${data.address}
@@ -632,6 +639,7 @@ ${data.city} — ${data.address}
 ${items.map(itemLine).join("\n")}
 
 الإجمالي: ${egp(t.total)} · عربون ${egp(t.deposit)}`,
+        chatId,
       );
     }
   }
