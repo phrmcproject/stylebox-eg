@@ -18,6 +18,12 @@ const CONFIG = {
   // ضريبة القيمة المضافة على (البضاعة + الرسوم)
   vatPct: 14,
 
+  // قاعدة الطلبات (Supabase) — مش محتاج تلمسها
+  orders: {
+    url: "https://erkzwxqkfntjtqmjckwc.supabase.co/rest/v1/orders",
+    anonKey: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImVya3p3eHFrZm50anRxbWpja3djIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTg2ODg5MDQsImV4cCI6MjExNDI2NDkwNH0.qnVXT1P13vNlZ9qZ1hZi_0ab0xAgqGzjf7C-pU6t03M"
+  },
+
   // بيانات التحويل — استبدل الأرقام دي بأرقامك
   instapay: "name@instapay",
   vodafoneCash: "01000000000",
@@ -232,17 +238,35 @@ form.addEventListener("submit", async (e) => {
   btn.disabled = true;
   btn.textContent = "بنبعت الطلب...";
 
-  const body = new URLSearchParams(new FormData(form)).toString();
+  const q = quote(parseFloat($("fPrice").value), $("fCategory").value);
+  const payload = {
+    ref,
+    name: $("fName").value.trim(),
+    phone: $("fPhone").value.replace(/[\s-]/g, ""),
+    city: $("fCity").value,
+    address: $("fAddress").value.trim(),
+    shein_link: $("fLink").value.trim(),
+    price_usd: parseFloat($("fPrice").value),
+    category: categoryById($("fCategory").value).label,
+    total_egp: Math.round(q.total),
+    deposit_egp: Math.round(q.deposit),
+    notes: $("fNotes").value.trim(),
+    source: "site"
+  };
 
   try {
-    const res = await fetch("/", {
+    const res = await fetch(CONFIG.orders.url, {
       method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body
+      headers: {
+        "Content-Type": "application/json",
+        apikey: CONFIG.orders.anonKey,
+        Authorization: "Bearer " + CONFIG.orders.anonKey,
+        Prefer: "return=minimal"
+      },
+      body: JSON.stringify(payload)
     });
     if (!res.ok) throw new Error("HTTP " + res.status);
 
-    const q = quote(parseFloat($("fPrice").value), $("fCategory").value);
     $("doneRef").textContent = ref;
     $("doneDeposit").textContent = egp(q.deposit);
     form.hidden = true;
