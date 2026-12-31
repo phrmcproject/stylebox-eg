@@ -20,7 +20,7 @@ const CONFIG = {
 
   // قاعدة الطلبات (Supabase) — مش محتاج تلمسها
   orders: {
-    url: "https://erkzwxqkfntjtqmjckwc.supabase.co/rest/v1/orders",
+    url: "https://erkzwxqkfntjtqmjckwc.supabase.co/rest/v1/site_requests",
     anonKey: "sb_publishable_lM8ZuQTolV2TD9Mfhb5l5Q_8G7QpFU5"
   },
 
@@ -99,8 +99,6 @@ fillCategories($("fCategory"), "clothing");
 })();
 
 $("fxNote").textContent = CONFIG.fxEgpPerUsd.toLocaleString("en-US");
-$("doneInstapay").textContent = CONFIG.instapay;
-$("doneVodafone").textContent = CONFIG.vodafoneCash;
 
 /* ---------- sticky bar visibility ---------- */
 let hasQuote = false;
@@ -152,10 +150,8 @@ catSelect.addEventListener("change", recalc);
 
 /* ---------- carry quote into order form ---------- */
 function prefillOrder() {
-  if (priceInput.value) $("fPrice").value = priceInput.value;
   $("fCategory").value = catSelect.value;
   if ($("calcLink").value) $("fLink").value = $("calcLink").value;
-  syncFormTotal();
 }
 
 $("goOrder").addEventListener("click", () => {
@@ -167,30 +163,6 @@ $("sGo").addEventListener("click", () => {
   prefillOrder();
   $("order").scrollIntoView({ behavior: "smooth", block: "start" });
 });
-
-function syncFormTotal() {
-  const p = parseFloat($("fPrice").value);
-  const box = $("formTotal");
-  if (!p || p <= 0) {
-    box.hidden = true;
-    $("hTotal").value = "";
-    $("hDeposit").value = "";
-    return;
-  }
-  const q = quote(p, $("fCategory").value);
-  $("fTotal").textContent = egp(q.total);
-  $("fDeposit").textContent = egp(q.deposit);
-  $("hTotal").value = Math.round(q.total);
-  $("hDeposit").value = Math.round(q.deposit);
-  $("hRate").value =
-    "دولار=" + CONFIG.fxEgpPerUsd +
-    ";شحن=$" + CONFIG.shippingUsd +
-    ";رسم=" + q.cat.dutyPct + "%;ضريبة=" + CONFIG.vatPct +
-    "%;هامش=" + CONFIG.marginPct + "%";
-  box.hidden = false;
-}
-$("fPrice").addEventListener("input", syncFormTotal);
-$("fCategory").addEventListener("change", syncFormTotal);
 
 /* ---------- order submit ---------- */
 const form = $("orderForm");
@@ -209,14 +181,12 @@ function validate() {
   const city = $("fCity").value;
   const address = $("fAddress").value.trim();
   const link = $("fLink").value.trim();
-  const price = parseFloat($("fPrice").value);
 
   if (name.length < 3) return "اكتب الاسم بالكامل.";
   if (!/^01[0125][0-9]{8}$/.test(phone)) return "رقم الموبايل لازم يكون رقم مصري صحيح (١١ رقم يبدأ بـ 01).";
   if (!city) return "اختار المحافظة.";
   if (address.length < 10) return "اكتب العنوان بالتفصيل (الشارع، رقم العمارة، الشقة).";
   if (!/^https?:\/\//i.test(link)) return "حط لينك المنتج كامل من SHEIN (يبدأ بـ https://).";
-  if (!price || price <= 0) return "اكتب سعر المنتج بالدولار.";
   return null;
 }
 
@@ -230,29 +200,24 @@ form.addEventListener("submit", async (e) => {
     return;
   }
 
-  syncFormTotal();
   const ref = newRef();
   $("orderRef").value = ref;
 
-  const btn = $("submitBtn");
-  btn.disabled = true;
-  btn.textContent = "بنبعت الطلب...";
-
-  const q = quote(parseFloat($("fPrice").value), $("fCategory").value);
   const payload = {
     ref,
     name: $("fName").value.trim(),
     phone: $("fPhone").value.replace(/[\s-]/g, ""),
     city: $("fCity").value,
     address: $("fAddress").value.trim(),
-    shein_link: $("fLink").value.trim(),
-    price_usd: parseFloat($("fPrice").value),
+    link: $("fLink").value.trim(),
     category: categoryById($("fCategory").value).label,
-    total_egp: Math.round(q.total),
-    deposit_egp: Math.round(q.deposit),
-    notes: $("fNotes").value.trim(),
-    source: "site"
+    note: $("fNotes").value.trim(),
+    status: "awaiting_price"
   };
+
+  const btn = $("submitBtn");
+  btn.disabled = true;
+  btn.textContent = "بنبعت الطلب...";
 
   try {
     const res = await fetch(CONFIG.orders.url, {
@@ -268,7 +233,6 @@ form.addEventListener("submit", async (e) => {
     if (!res.ok) throw new Error("HTTP " + res.status);
 
     $("doneRef").textContent = ref;
-    $("doneDeposit").textContent = egp(q.deposit);
     form.hidden = true;
     $("orderDone").hidden = false;
     $("orderDone").scrollIntoView({ behavior: "smooth", block: "center" });
@@ -292,16 +256,3 @@ if ("IntersectionObserver" in window) {
     updateSticky();
   }, { threshold: 0.15 }).observe($("order"));
 }
-
-/* ---------- copy buttons ---------- */
-document.querySelectorAll(".copy-btn").forEach((b) => {
-  b.addEventListener("click", async () => {
-    const val = $(b.dataset.copy).textContent;
-    try {
-      await navigator.clipboard.writeText(val);
-      const old = b.textContent;
-      b.textContent = "اتنسخ";
-      setTimeout(() => (b.textContent = old), 1500);
-    } catch (_) {}
-  });
-});

@@ -1,13 +1,18 @@
-// Telegram bot for ستايل بوكس — SHEIN → Egypt concierge
-// Runs as a Supabase Edge Function (Deno). No imports: plain fetch.
-// Env: TELEGRAM_BOT_TOKEN, SUPABASE_URL, SUPABASE_SERVICE_KEY, OWNER_CHAT_ID (optional)
+// Telegram bot for ستايل بوكس / KOKO — SHEIN → Egypt concierge
+// Supabase Edge Function (Deno). No imports: plain fetch.
+// Env: TELEGRAM_BOT_TOKEN, SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, OWNER_CHAT_ID, SETUP_KEY, TELEGRAM_WEBHOOK_SECRET
+//
+// Flow: customer sends a SHEIN link -> we park the session as "awaiting_price"
+// and the operator (Instinct) looks up the real price on SHEIN, then calls
+//   POST ?action=quote  {"chat_id": ..., "price_usd": 18.5}
+// which resumes the flow (category buttons -> breakdown -> details -> order).
 
 const CFG = {
-  fx: 53,            // EGP per USD
-  shipUsd: 10,       // estimated international shipping per order
-  marginPct: 10,     // our margin on landed cost
-  depositPct: 25,    // deposit share
-  vatPct: 14,        // VAT on (goods + duty)
+  fx: 53,
+  shipUsd: 10,
+  marginPct: 10,
+  depositPct: 25,
+  vatPct: 14,
   instapay: "name@instapay",
   vodafoneCash: "01000000000",
 };
@@ -51,7 +56,7 @@ async function tg(method, body) {
 const send = (chat_id, text, extra = {}) =>
   tg("sendMessage", { chat_id, text, parse_mode: "HTML", disable_web_page_preview: true, ...extra });
 
-// ---- session store (Supabase REST) ----
+// ---- storage (Supabase REST) ----
 const REST = () => `${ENV("SUPABASE_URL")}/rest/v1`;
 const H = () => ({
   apikey: ENV("SUPABASE_SERVICE_ROLE_KEY"),
@@ -65,12 +70,68 @@ async function getSession(chatId) {
   return Array.isArray(rows) && rows.length ? rows[0] : null;
 }
 
-async function setSession(chatId, step, data) {
+async function saveSession(chatId, patch) {
   await fetch(`${REST()}/bot_sessions?on_conflict=chat_id`, {
     method: "POST",
     headers: { ...H(), Prefer: "resolution=merge-duplicates,return=minimal" },
-    body: JSON.stringify({ chat_id: chatId, step, data, updated_at: new Date().toISOString() }),
+    body: JSON.stringify({ chat_id: chatId, updated_at: new Date().toISOString(), ...patch }),
   });
+}
+
+async function patchSession(chatId, patch) {
+  await fetch(`${REST()}/bot_sessions?chat_id=eq.${chatId}`, {
+    method: "PATCH",
+    headers: { ...H(), Prefer: "return=minimal" },
+    body: JSON.stringify({ updated_at: new Date().toISOString(), ...patch }),
+  });
+}
+
+async function pendingAll() {
+  const [tgRows, siteRows] = await Promise.all([
+    fetch(`${REST()}/bot_sessions?status=eq.awaiting_price&select=chat_id,link,requested_at&order=requested_at.asc`, { headers: H() })
+      .then((r) => r.json()).catch(() => []),
+    fetch(`${REST()}/site_requests?status=eq.awaiting_price&select=ref,name,phone,city,address,link,category,note,requested_at,created_at&order=requested_at.asc`, { headers: H() })
+      .then((r) => r.json()).catch(() => []),
+  ]);
+  const tg = (Array.isArray(tgRows) ? tgRows : []).map((r) => ({ source: "telegram", ...r }));
+  const site = (Array.isArray(siteRows) ? siteRows : []).map((r) => ({ source: "site", ...r }));
+  return [...tg, ...site];
+}
+
+const waLink = (phone, text) => {
+  const digits = String(phone).replace(/[^0-9]/g, "").replace(/^0/, "");
+  return `https://wa.me/20${digits}?text=${encodeURIComponent(text)}`;
+};
+
+async function quoteSite(ref, priceUsd, category) {
+  const cat = CATS.find((c) => c.id === category || c.label === category) ?? CATS[0];
+  const q = quote(priceUsd, cat);
+  const r = await fetch(`${REST()}/site_requests?ref=eq.${encodeURIComponent(ref)}`, {
+    method: "PATCH",
+    headers: { ...H(), Prefer: "return=representation" },
+    body: JSON.stringify({
+      status: "priced",
+      price_usd: priceUsd,
+      priced_at: new Date().toISOString(),
+      total_egp: Math.round(q.total),
+      deposit_egp: Math.round(q.deposit),
+    }),
+  });
+  const rows = await r.json();
+  const row = Array.isArray(rows) ? rows[0] : null;
+  if (!row) return { ok: false, error: "request not found" };
+  const msg = `أهلاً ${row.name}، بخصوص طلبك من SHEIN (${ref}):\nسعر المنتج $${priceUsd}\nالإجمالي التقديري شامل الشحن والجمارك: ${egp(q.total)}\nالعربون (٢٥٪): ${egp(q.deposit)} — الباقي عند الاستلام.\nتحب نكمل؟`;
+  return {
+    ok: true,
+    source: "site",
+    ref,
+    name: row.name,
+    phone: row.phone,
+    total_egp: Math.round(q.total),
+    deposit_egp: Math.round(q.deposit),
+    whatsapp: waLink(row.phone, msg),
+    message: msg,
+  };
 }
 
 const clearSession = (chatId) =>
@@ -86,37 +147,32 @@ async function saveOrder(o) {
   return (await r.json())[0];
 }
 
-// ---- helpers ----
-const WELCOME = `أهلاً بيك في <b>ستايل بوكس</b> 👋
+// ---- copy ----
+const WELCOME = `أهلاً بيك في <b>SHEIN BY KOKO</b> 👋
 بنطلب لك أي حاجة من SHEIN وتستلمها في مصر بسعر نهائي بالجنيه، شامل الشحن والجمارك.
 
-ابعتلنا لينك المنتج من SHEIN (انسخه من التطبيق أو الموقع) وهنحسب لك السعر.
-أو /help لو محتاج تعرف إزاي بنشتغل.`;
+ابعتلينك لينك المنتج من SHEIN، وهنراجع السعر الحقيقي عليه ونسعّرلك الطلب في دقائق.`;
 
 const HELP = `<b>إزاي بنشتغل</b>
-١. تبعت لينك المنتج وسعره بالدولار زي ما هو ظاهر على SHEIN.
-٢. البوت يحسب لك الإجمالي بالجنيه شامل الشحن والجمارك وخدمتنا.
-٣. تبعت بياناتك (الاسم، الموبايل، المدينة، العنوان).
+١. تبعت لينك المنتج من SHEIN.
+٢. نراجع السعر الحقيقي على SHEIN ونسعّرلك الإجمالي بالجنيه شامل الشحن والجمارك وخدمتنا.
+٣. تبعت بياناتك (الاسم، الموبايل، المحافظة، العنوان).
 ٤. تدفع عربون ٢٥٪ إنستاباي أو فودافون كاش، والباقي عند الاستلام.
 ٥. التوصيل ٣–٤ أسابيع.
 
 /start للبدء من جديد · /cancel للإلغاء`;
 
-function catKeyboard() {
+const catKeyboard = () => {
   const rows = [];
   for (let i = 0; i < CATS.length; i += 2) {
     rows.push(CATS.slice(i, i + 2).map((c) => ({ text: c.label, callback_data: "cat:" + c.id })));
   }
   return { inline_keyboard: rows };
-}
+};
 
-function confirmKeyboard() {
-  return {
-    inline_keyboard: [
-      [{ text: "✅ تأكيد الطلب", callback_data: "ok" }, { text: "❌ إلغاء", callback_data: "no" }],
-    ],
-  };
-}
+const confirmKeyboard = () => ({
+  inline_keyboard: [[{ text: "✅ تأكيد الطلب", callback_data: "ok" }, { text: "❌ إلغاء", callback_data: "no" }]],
+});
 
 const orderRef = () => {
   const d = new Date();
@@ -125,7 +181,32 @@ const orderRef = () => {
     String(Math.floor(1000 + Math.random() * 9000));
 };
 
-// ---- handlers ----
+// ---- operator actions ----
+async function adminQuote(chatId, priceUsd) {
+  const s = await getSession(chatId);
+  if (!s) return { ok: false, error: "no session" };
+  await patchSession(chatId, { step: "category", status: "active", price_usd: priceUsd, priced_at: new Date().toISOString() });
+  const q = quote(priceUsd, CATS[0]);
+  await send(
+    chatId,
+    `راجعنا المنتج ✅ السعر على SHEIN: <b>$${priceUsd}</b>
+هيظهر لك الإجمالي بعد ما تختار نوع المنتج (الجمارك بتختلف بين الملابس والأحذية والتجميل).`,
+    { reply_markup: catKeyboard() },
+  );
+  return { ok: true, chat_id: chatId, price_usd: priceUsd, sample_total: Math.round(q.total) };
+}
+
+async function adminReject(chatId, reason) {
+  await clearSession(chatId);
+  await send(
+    chatId,
+    `معلش، المنتج ده مش متاح للطلب دلوقتي${reason ? ": " + reason : ""}.
+لو عندك لينك تاني ابعتهولي وأنا أسعّره لك على طول.`,
+  );
+  return { ok: true, chat_id: chatId };
+}
+
+// ---- update handling ----
 async function handleUpdate(u) {
   if (u.callback_query) return handleCallback(u.callback_query);
   const msg = u.message;
@@ -133,11 +214,9 @@ async function handleUpdate(u) {
   const chatId = msg.chat.id;
   const text = msg.text.trim();
   const s = await getSession(chatId);
-  const data = s?.data ?? {};
 
   if (text === "/start") {
-    await clearSession(chatId);
-    await setSession(chatId, "link", {});
+    await saveSession(chatId, { step: "link", status: "active", data: {} });
     return send(chatId, WELCOME);
   }
   if (text === "/help") return send(chatId, HELP);
@@ -146,8 +225,8 @@ async function handleUpdate(u) {
     return send(chatId, "تم الإلغاء. ابعت /start لو عايز تبدأ من جديد.");
   }
   if (!s) {
-    await setSession(chatId, "link", {});
-    return send(chatId, "ابعتلنا لينك المنتج من SHEIN وهنحسب لك السعر، أو /help.");
+    await saveSession(chatId, { step: "link", status: "active", data: {} });
+    return send(chatId, "ابعتلينك لينك المنتج من SHEIN وأنا أسعّره لك، أو /help.");
   }
 
   switch (s.step) {
@@ -155,48 +234,57 @@ async function handleUpdate(u) {
       if (!/shein\./i.test(text) || !/^https?:\/\//i.test(text)) {
         return send(chatId, "اللينك لازم يكون من SHEIN ويبدأ بـ https. جرّب تاني.");
       }
-      await setSession(chatId, "price", { ...data, link: text });
-      return send(chatId, "تمام ✅\nدلوقتي اكتب <b>سعر المنتج بالدولار</b> زي ما هو ظاهر على SHEIN (مثال: 20.50).");
-    }
-    case "price": {
-      const p = parseFloat(text.replace(/[^0-9.]/g, ""));
-      if (!p || p <= 0 || p > 2000) {
-        return send(chatId, "اكتب سعر صحيح بالدولار، مثال: 20 أو 34.90");
+      const data = { ...(s.data ?? {}), link: text };
+      await saveSession(chatId, {
+        step: "awaiting_price",
+        status: "awaiting_price",
+        link: text,
+        data,
+        requested_at: new Date().toISOString(),
+        price_usd: null,
+      });
+      await send(
+        chatId,
+        "وصلني اللينك ✅\nبراجع السعر الحقيقي عليه على SHEIN وأرد عليك بالسعر النهائي بالجنيه في دقائق (مش هتحتاج تعمل حاجة).",
+      );
+      const owner = ENV("OWNER_CHAT_ID");
+      if (owner) {
+        await send(owner, `🔎 <b>طلب سعر جديد</b>\n${text}\nchat_id: <code>${chatId}</code>`);
       }
-      await setSession(chatId, "category", { ...data, price: p });
-      return send(chatId, "اختار نوع المنتج:", { reply_markup: catKeyboard() });
+      return;
+    }
+    case "awaiting_price": {
+      return send(chatId, "براجع السعر حالًا، هبعتلك السعر النهائي في دقائق 🙏");
     }
     case "name": {
       if (text.length < 3) return send(chatId, "اكتب الاسم بالكامل.");
-      await setSession(chatId, "phone", { ...data, name: text });
+      await saveSession(chatId, { step: "phone", data: { ...(s.data ?? {}), name: text } });
       return send(chatId, "اكتب رقم موبايلك المصري (١١ رقم يبدأ بـ 01).");
     }
     case "phone": {
       const phone = text.replace(/[\s-]/g, "");
-      if (!/^01[0125][0-9]{8}$/.test(phone)) {
-        return send(chatId, "الرقم مش صحيح. اكتبه بالشكل ده: 01xxxxxxxxx");
-      }
-      await setSession(chatId, "city", { ...data, phone });
+      if (!/^01[0125][0-9]{8}$/.test(phone)) return send(chatId, "الرقم مش صحيح. اكتبه بالشكل ده: 01xxxxxxxxx");
+      await saveSession(chatId, { step: "city", data: { ...(s.data ?? {}), phone } });
       return send(chatId, "اكتب اسم المحافظة.");
     }
     case "city": {
-      await setSession(chatId, "address", { ...data, city: text });
+      await saveSession(chatId, { step: "address", data: { ...(s.data ?? {}), city: text } });
       return send(chatId, "اكتب العنوان بالتفصيل: الشارع، رقم العمارة، الدور، الشقة، وأقرب علامة مميزة.");
     }
     case "address": {
       if (text.length < 10) return send(chatId, "اكتب العنوان بالتفصيل أكتر.");
-      const d2 = { ...data, address: text };
-      await setSession(chatId, "confirm", d2);
-      const cat = CATS.find((c) => c.id === d2.cat) ?? CATS[0];
-      const q = quote(d2.price, cat);
+      const data = { ...(s.data ?? {}), address: text };
+      await saveSession(chatId, { step: "confirm", data });
+      const cat = CATS.find((c) => c.id === data.cat) ?? CATS[0];
+      const q = quote(data.price, cat);
       return send(
         chatId,
         `<b>ملخص الطلب</b>
-المنتج: ${cat.label} — $${d2.price}
-الاسم: ${d2.name}
-الموبايل: ${d2.phone}
-المحافظة: ${d2.city}
-العنوان: ${d2.address}
+المنتج: ${cat.label} — $${data.price}
+الاسم: ${data.name}
+الموبايل: ${data.phone}
+المحافظة: ${data.city}
+العنوان: ${data.address}
 
 الإجمالي التقديري: <b>${egp(q.total)}</b>
 العربون (٢٥٪): <b>${egp(q.deposit)}</b>
@@ -216,12 +304,17 @@ async function handleCallback(cq) {
 
   if (cq.data.startsWith("cat:")) {
     const cat = CATS.find((c) => c.id === cq.data.slice(4)) ?? CATS[0];
-    const q = quote(data.price, cat);
-    await setSession(chatId, "name", { ...data, cat: cat.id });
+    const price = s?.price_usd ?? data.price;
+    if (!price) {
+      await tg("answerCallbackQuery", { callback_query_id: cq.id, text: "لحظة، بنراجع السعر" });
+      return send(chatId, "لحظة واحدة، براجع السعر وأرد عليك.");
+    }
+    const q = quote(price, cat);
+    await saveSession(chatId, { step: "name", status: "active", data: { ...data, cat: cat.id, price } });
     await tg("answerCallbackQuery", { callback_query_id: cq.id, text: cat.label });
     return send(
       chatId,
-      `<b>${cat.label}</b> — $${data.price}
+      `<b>${cat.label}</b> — $${price}
 
 سعر المنتج: ${egp(q.goods)}
 الشحن الدولي (تقديري): ${egp(q.ship)}
@@ -266,7 +359,6 @@ async function handleCallback(cq) {
     }
     await clearSession(chatId);
     await tg("answerCallbackQuery", { callback_query_id: cq.id, text: "تم" });
-
     await send(
       chatId,
       `✅ <b>تم تسجيل طلبك</b>
@@ -278,7 +370,6 @@ async function handleCallback(cq) {
 
 بعد التحويل ابعت صورة التحويل هنا مع رقم الطلب، وهنأكد ونبدأ الشراء. التوصيل ٣–٤ أسابيع.`,
     );
-
     const owner = ENV("OWNER_CHAT_ID");
     if (owner) {
       await send(
@@ -297,24 +388,60 @@ Deno.serve(async (req) => {
   const url = new URL(req.url);
   const action = url.searchParams.get("action");
 
-  // one-shot admin: register the Telegram webhook without exposing the token
-  if (action === "setwebhook" || action === "webhookinfo") {
+  // ---- operator/admin endpoints (guarded by SETUP_KEY) ----
+  if (action) {
     if (!ENV("SETUP_KEY") || req.headers.get("x-setup-key") !== ENV("SETUP_KEY")) {
       return new Response("forbidden", { status: 403 });
     }
-    if (action === "webhookinfo") {
-      const info = await tg("getWebhookInfo", {});
-      return Response.json(info);
+    if (action === "me") return Response.json(await tg("getMe", {}));
+    if (action === "webhookinfo") return Response.json(await tg("getWebhookInfo", {}));
+    if (action === "setwebhook") {
+      return Response.json(await tg("setWebhook", {
+        url: `${ENV("SUPABASE_URL")}/functions/v1/telegram-bot`,
+        secret_token: ENV("TELEGRAM_WEBHOOK_SECRET"),
+        allowed_updates: ["message", "callback_query"],
+      }));
     }
-    const r = await tg("setWebhook", {
-      url: `${ENV("SUPABASE_URL")}/functions/v1/telegram-bot`,
-      secret_token: ENV("TELEGRAM_WEBHOOK_SECRET"),
-      allowed_updates: ["message", "callback_query"],
-    });
-    return Response.json(r);
+    if (action === "pending") return Response.json(await pendingAll());
+    if (action === "quote_site") {
+      const body = await req.json().catch(() => ({}));
+      if (!body.ref || !(body.price_usd > 0)) {
+        return Response.json({ ok: false, error: "ref and price_usd required" }, { status: 400 });
+      }
+      return Response.json(await quoteSite(body.ref, Number(body.price_usd), body.category));
+    }
+    if (action === "reject_site") {
+      const body = await req.json().catch(() => ({}));
+      if (!body.ref) return Response.json({ ok: false, error: "ref required" }, { status: 400 });
+      await fetch(`${REST()}/site_requests?ref=eq.${encodeURIComponent(body.ref)}`, {
+        method: "PATCH",
+        headers: { ...H(), Prefer: "return=minimal" },
+        body: JSON.stringify({ status: "rejected", note: body.reason ?? null }),
+      });
+      return Response.json({ ok: true, source: "site", ref: body.ref });
+    }
+    if (action === "quote") {
+      const body = await req.json().catch(() => ({}));
+      if (!body.chat_id || !(body.price_usd > 0)) {
+        return Response.json({ ok: false, error: "chat_id and price_usd required" }, { status: 400 });
+      }
+      return Response.json(await adminQuote(body.chat_id, Number(body.price_usd)));
+    }
+    if (action === "notify") {
+      const body = await req.json().catch(() => ({}));
+      if (!body.chat_id || !body.text) return Response.json({ ok: false, error: "chat_id and text required" }, { status: 400 });
+      const r = await send(body.chat_id, body.text);
+      return Response.json({ ok: r.ok !== false, chat_id: body.chat_id });
+    }
+    if (action === "reject") {
+      const body = await req.json().catch(() => ({}));
+      if (!body.chat_id) return Response.json({ ok: false, error: "chat_id required" }, { status: 400 });
+      return Response.json(await adminReject(body.chat_id, body.reason));
+    }
+    return Response.json({ ok: false, error: "unknown action" }, { status: 400 });
   }
 
-  // Telegram secret token check
+  // ---- Telegram webhook ----
   const secret = ENV("TELEGRAM_WEBHOOK_SECRET");
   if (secret && req.headers.get("x-telegram-bot-api-secret-token") !== secret) {
     return new Response("forbidden", { status: 403 });
