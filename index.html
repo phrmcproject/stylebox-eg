@@ -1,0 +1,246 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ستايل بوكس — اطلب من SHEIN واستلم في مصر</title>
+<meta name="description" content="اطلب أي منتج من SHEIN بالجنيه المصري. سعر نهائي شامل الشحن والجمارك، وعربون ٢٥٪ بس والباقي عند الاستلام.">
+<meta name="theme-color" content="#F6F3EE">
+<meta property="og:title" content="ستايل بوكس — من SHEIN لباب بيتك">
+<meta property="og:description" content="سعر نهائي بالجنيه شامل الشحن والجمارك. عربون ٢٥٪ والباقي عند الاستلام.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Tajawal:wght@400;500;700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<header class="topbar">
+  <div class="wrap topbar-in">
+    <a class="brand" href="#top">
+      <span class="brand-mark">س</span>
+      <span class="brand-text">
+        <strong>ستايل بوكس</strong>
+        <small>طلب من SHEIN لمصر</small>
+      </span>
+    </a>
+    <a class="topbar-link" href="#calc">احسب سعرك</a>
+  </div>
+</header>
+
+<main id="top">
+
+  <section class="hero">
+    <div class="wrap">
+      <span class="pill">سعر نهائي شامل الشحن والجمارك</span>
+      <h1>من SHEIN لباب بيتك<br>بسعر واضح بالجنيه</h1>
+      <p class="lead">الصق لينك المنتج، شوف السعر النهائي قبل ما تدفع، وادفع عربون ٢٥٪ بس. الباقي عند الاستلام.</p>
+      <ul class="chips">
+        <li>توصيل ٣–٤ أسابيع</li>
+        <li>الجمارك جوّه السعر</li>
+        <li>عربون ٢٥٪ بس</li>
+      </ul>
+      <a class="btn btn-primary hero-cta" href="#calc">احسب سعر منتجك</a>
+    </div>
+  </section>
+
+  <section class="section calc" id="calc">
+    <div class="wrap">
+      <div class="card">
+        <div class="card-head">
+          <h2>احسب سعرك</h2>
+          <p class="hint">اكتب سعر المنتج زي ما هو ظاهر على SHEIN بالدولار، والسعر النهائي يظهر بالجنيه.</p>
+        </div>
+
+        <div class="calc-grid">
+          <label class="field">
+            <span class="label">لينك المنتج من SHEIN <em>(اختياري)</em></span>
+            <input id="calcLink" type="url" inputmode="url" placeholder="https://www.shein.com/..." autocomplete="off">
+          </label>
+
+          <div class="row2">
+            <label class="field">
+              <span class="label">سعر المنتج بالدولار</span>
+              <input id="calcPrice" type="number" inputmode="decimal" min="1" step="0.01" placeholder="20.00" autocomplete="off">
+            </label>
+            <label class="field">
+              <span class="label">نوع المنتج</span>
+              <select id="calcCategory"></select>
+            </label>
+          </div>
+        </div>
+
+        <div class="breakdown" id="breakdown" aria-live="polite" hidden>
+          <div class="row"><span>سعر المنتج</span><b id="rGoods">—</b></div>
+          <div class="row"><span>الشحن الدولي (تقديري)</span><b id="rShip">—</b></div>
+          <div class="row"><span id="rCustomsLabel">الجمارك والضريبة</span><b id="rCustoms">—</b></div>
+          <div class="row sub"><span>التكلفة علينا</span><b id="rLanded">—</b></div>
+          <div class="row"><span id="rMarginLabel">خدمتنا</span><b id="rMargin">—</b></div>
+          <div class="row total"><span>الإجمالي</span><b id="rTotal">—</b></div>
+          <div class="split">
+            <div><small>العربون الآن (٢٥٪)</small><strong id="rDeposit">—</strong></div>
+            <div><small>الباقي عند الاستلام</small><strong id="rBalance">—</strong></div>
+          </div>
+          <button type="button" class="btn btn-primary btn-block" id="goOrder">كمّل الطلب</button>
+        </div>
+
+        <p class="fine">الحساب تقديري على سعر الدولار <span id="fxNote">53</span> ج.م. السعر النهائي بنأكده بعد ما نراجع اللينك، قبل دفع العربون.</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="section how" id="how">
+    <div class="wrap">
+      <h2 class="section-title">إزاي بنشتغل</h2>
+      <ol class="steps">
+        <li>
+          <span class="step-n">١</span>
+          <div><h3>ابعت اللينك والسعر</h3><p>تلصق لينك المنتج وتكتب سعره بالدولار زي ما هو على SHEIN.</p></div>
+        </li>
+        <li>
+          <span class="step-n">٢</span>
+          <div><h3>ادفع عربون ٢٥٪</h3><p>إنستاباي أو فودافون كاش. الباقي كاش عند الاستلام.</p></div>
+        </li>
+        <li>
+          <span class="step-n">٣</span>
+          <div><h3>بنشتري ونشحن</h3><p>بنجمّع أوردرات الأسبوع ونشتريها من SHEIN، وتتحوّل لمصر باسمك.</p></div>
+        </li>
+        <li>
+          <span class="step-n">٤</span>
+          <div><h3>استلام في ٣–٤ أسابيع</h3><p>بنوصّلك لحد باب البيت وتدفع الباقي وقتها.</p></div>
+        </li>
+      </ol>
+    </div>
+  </section>
+
+  <section class="section order" id="order">
+    <div class="wrap">
+      <h2 class="section-title">اطلب منتجك</h2>
+
+      <form class="card order-card" id="orderForm" name="order" method="POST" data-netlify="true" netlify-honeypot="bot-field" novalidate>
+        <input type="hidden" name="form-name" value="order">
+        <p class="hp"><label>متسيبش الخانة دي فاضية<input name="bot-field"></label></p>
+        <input type="hidden" name="order_ref" id="orderRef">
+        <input type="hidden" name="total_egp" id="hTotal">
+        <input type="hidden" name="deposit_egp" id="hDeposit">
+        <input type="hidden" name="rate_note" id="hRate">
+
+        <label class="field">
+          <span class="label">الاسم بالكامل</span>
+          <input name="name" id="fName" type="text" autocomplete="name" placeholder="اسمك الثلاثي" required>
+        </label>
+
+        <label class="field">
+          <span class="label">رقم الموبايل (مصر)</span>
+          <input name="phone" id="fPhone" type="tel" inputmode="numeric" autocomplete="tel" placeholder="01xxxxxxxxx" required>
+        </label>
+
+        <label class="field">
+          <span class="label">المحافظة</span>
+          <select name="city" id="fCity" required></select>
+        </label>
+
+        <label class="field">
+          <span class="label">العنوان بالتفصيل</span>
+          <textarea name="address" id="fAddress" rows="2" placeholder="الشارع، رقم العمارة، الدور، الشقة، وأقرب علامة مميزة" required></textarea>
+        </label>
+
+        <label class="field">
+          <span class="label">لينك المنتج من SHEIN</span>
+          <input name="shein_link" id="fLink" type="url" inputmode="url" placeholder="https://www.shein.com/..." required>
+        </label>
+
+        <div class="row2">
+          <label class="field">
+            <span class="label">سعر المنتج بالدولار</span>
+            <input name="price_usd" id="fPrice" type="number" inputmode="decimal" min="1" step="0.01" placeholder="20.00" required>
+          </label>
+          <label class="field">
+            <span class="label">نوع المنتج</span>
+            <select name="category" id="fCategory"></select>
+          </label>
+        </div>
+
+        <label class="field">
+          <span class="label">ملاحظات <em>(اختياري)</em></span>
+          <textarea name="notes" id="fNotes" rows="2" placeholder="المقاس، اللون، أو أي لينك تاني عايز تضيفه"></textarea>
+        </label>
+
+        <div class="form-total" id="formTotal" hidden>
+          <div><small>الإجمالي التقديري</small><strong id="fTotal">—</strong></div>
+          <div><small>العربون (٢٥٪)</small><strong id="fDeposit">—</strong></div>
+        </div>
+
+        <button type="submit" class="btn btn-primary btn-block" id="submitBtn">ابعت الطلب</button>
+        <p class="fine center">بالضغط على «ابعت الطلب» بتوافق إن السعر تقديري وبيتأكد قبل الشحن.</p>
+        <p class="form-error" id="formError" role="alert" hidden></p>
+      </form>
+
+      <div class="card done-card" id="orderDone" hidden>
+        <div class="done-icon">✓</div>
+        <h3>وصلنا طلبك</h3>
+        <p>رقم الطلب: <b id="doneRef">—</b></p>
+        <div class="deposit-box">
+          <p class="deposit-title">ادفع العربون <b id="doneDeposit">—</b> على:</p>
+          <div class="pay-row">
+            <span class="pay-name">إنستاباي</span>
+            <span class="pay-val" id="doneInstapay">—</span>
+            <button type="button" class="copy-btn" data-copy="doneInstapay">نسخ</button>
+          </div>
+          <div class="pay-row">
+            <span class="pay-name">فودافون كاش</span>
+            <span class="pay-val" id="doneVodafone">—</span>
+            <button type="button" class="copy-btn" data-copy="doneVodafone">نسخ</button>
+          </div>
+          <p class="fine">بعد التحويل ابعت صورة التحويل ورقم الطلب على نفس الرقم، وهنأكد الطلب ونبدأ الشراء.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section faq">
+    <div class="wrap">
+      <h2 class="section-title">أسئلة بتتكرر</h2>
+      <details>
+        <summary>ليه السعر أعلى من سعر SHEIN؟</summary>
+        <p>لأن السعر على SHEIN مش شامل حاجة: بنضيف الشحن الدولي، والجمارك والضريبة المصرية (حوالي ٦٠٪ على الملابس)، ونسبتنا ١٠٪. اللي بتدفعه على SHEIN مباشرة بتدفع الجمرك كاش للمندوب وقت التسليم بنفس القيمة تقريبًا.</p>
+      </details>
+      <details>
+        <summary>السعر نهائي ولا ممكن يتغير؟</summary>
+        <p>تقديري. بنراجع اللينك والمقاس ونأكد السعر النهائي قبل ما تدفع العربون. لو حصل فرق بعد كده، بنبلّغك قبل الشراء.</p>
+      </details>
+      <details>
+        <summary>لو المنتج خلص أو المقاس مش موجود؟</summary>
+        <p>بنبلّغك على طول، وترجع لك العربون كامل أو نستبدله بمنتج تاني.</p>
+      </details>
+      <details>
+        <summary>أقدر أطلب أكتر من قطعة؟</summary>
+        <p>أيوه. حط لينك وسعر كل قطعة في خانة الملاحظات، أو ابعتهم على الواتساب بعد الطلب، وبنحسبهم لك كلهم في شحنة واحدة.</p>
+      </details>
+      <details>
+        <summary>بتوصلوا لكل المحافظات؟</summary>
+        <p>أيوه، لكل المحافظات. التوصيل للباب أو أقرب نقطة تسليم حسب المحافظة.</p>
+      </details>
+    </div>
+  </section>
+
+</main>
+
+<footer class="footer">
+  <div class="wrap">
+    <p><strong>ستايل بوكس</strong> — خدمة شراء بالنيابة من SHEIN لمصر.</p>
+    <p class="fine">إحنا خدمة مستقلة ولسنا تابعين لـ SHEIN أو أي من منصاتها. الأسعار تقديرية وتتأكد قبل تنفيذ الطلب.</p>
+  </div>
+</footer>
+
+<div class="sticky-total" id="stickyTotal" hidden>
+  <div>
+    <small>الإجمالي التقديري</small>
+    <strong id="sTotal">—</strong>
+  </div>
+  <button type="button" class="btn btn-primary" id="sGo">كمّل الطلب</button>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>
