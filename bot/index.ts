@@ -284,12 +284,49 @@ function normalizeProductUrl(raw) {
   }
 }
 
+// Share links (onelink.shein.com etc.) are landing pages: pull the product id and title out of them.
+async function resolveItem(it) {
+  const raw = it.link ? String(it.link).trim() : null;
+  let link = null;
+  let title = it.title ?? null;
+  if (raw) {
+    const withScheme = /^https?:\/\//i.test(raw) ? raw : "https://" + raw;
+    link = normalizeProductUrl(withScheme);
+    const isShare = /onelink\.|share\.|\/\/s\./i.test(withScheme) || !/-p-\d+\.html/i.test(withScheme);
+    if (isShare) {
+      try {
+        const ctl = new AbortController();
+        const timer = setTimeout(() => ctl.abort(), 5000);
+        const r = await fetch(withScheme, { redirect: "follow", signal: ctl.signal, headers: { "User-Agent": "Mozilla/5.0" } });
+        clearTimeout(timer);
+        const finalUrl = r.url || "";
+        const body = await r.text().catch(() => "");
+        const norm = normalizeProductUrl(finalUrl);
+        if (norm && /-p-\d+\.html/i.test(norm)) {
+          link = norm;
+        } else {
+          const m = body.match(/goods_id(?:%22%3A%22|"?\s*[:=]\s*"?)(\d{6,})/) ||
+            body.match(/product_id(?:%22%3A%22|"?\s*[:=]\s*"?)(\d{6,})/);
+          if (m) link = `https://www.shein.com/p-${m[1]}.html`;
+        }
+        if (!title) {
+          const t = body.match(/<title>([^<]{10,300})<\/title>/i);
+          if (t) title = t[1].trim();
+        }
+      } catch (_) {}
+    }
+  }
+  return { link, title };
+}
+
 // One entry per item: exactly what the operator needs to place the SHEIN order.
-function readyItems(items) {
-  return (items ?? []).map((it, i) => ({
+async function readyItems(items) {
+  const src = items ?? [];
+  const resolved = await Promise.all(src.map((it) => resolveItem(it)));
+  return src.map((it, i) => ({
     n: i + 1,
-    title: it.title ?? null,
-    link: normalizeProductUrl(it.link),
+    title: resolved[i].title,
+    link: resolved[i].link,
     color: it.color ?? null,
     size: it.size ?? null,
     price_usd: Math.round(Number(it.price ?? 0) * 100) / 100,
@@ -300,8 +337,8 @@ function readyItems(items) {
 
 const esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
-function buildOrder(ref, chatId, data, items, t) {
-  const ready = readyItems(items);
+async function buildOrder(ref, chatId, data, items, t) {
+  const ready = await readyItems(items);
   const first = ready[0] ?? {};
   const row = {
     ref,
@@ -818,7 +855,7 @@ async function handleCallback(cq) {
     const items = data.items ?? [];
     const t = cartTotals(items);
     const ref = orderRef();
-    const order = buildOrder(ref, chatId, data, items, t);
+    const order = await buildOrder(ref, chatId, data, items, t);
     try {
       await saveOrder(order.row);
     } catch (e) {
@@ -906,7 +943,7 @@ Deno.serve(async (req) => {
       const items = s?.data?.items ?? [];
       if (!items.length) return Response.json({ ok: false, error: "no cart items" });
       const t = cartTotals(items);
-      const o = buildOrder("SB-PREVIEW", b.chat_id, s.data ?? {}, items, t);
+      const o = await buildOrder("SB-PREVIEW", b.chat_id, s.data ?? {}, items, t);
       return Response.json({ ok: true, row: o.row, alert: o.alert, totals: t });
     }
     if (action === "site_order") {
@@ -918,7 +955,7 @@ Deno.serve(async (req) => {
       const items = Array.isArray(row.items) && row.items.length ? row.items : (row.price_usd > 0 ? [{ link: row.link, price: row.price_usd, cat: catOf(row.category)?.id ?? "clothing", color: row.color ?? null, size: row.size ?? null }] : []);
       if (!items.length) return Response.json({ ok: false, error: "not priced yet" });
       const t = cartTotals(items);
-      const o = buildOrder(row.ref, row.chat_id ?? null, {
+      const o = await buildOrder(row.ref, row.chat_id ?? null, {
         name: row.name, phone: row.phone, city: row.city, address: row.address,
       }, items, t);
       o.row.source = "site";
