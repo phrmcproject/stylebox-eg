@@ -24,9 +24,11 @@ const CONFIG = {
     anonKey: "sb_publishable_lM8ZuQTolV2TD9Mfhb5l5Q_8G7QpFU5"
   },
 
-  // بيانات التحويل — استبدل الأرقام دي بأرقامك
-  instapay: "name@instapay",
-  vodafoneCash: "01000000000",
+  // بيانات التحويل — فاضية لحد ما تيجي الأرقام الحقيقية، ومفيش تعليمات دفع بتظهر للعميل
+  instapay: "",
+  vodafoneCash: "",
+  paymentsLive: false,
+  holdLine: "هنتواصل معاك لتأكيد الدفع — متتحولش أي مبلغ دلوقتي",
 
   // فئات المنتجات ونسبة الرسم الجمركي لكل فئة
   categories: [

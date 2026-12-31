@@ -12,9 +12,12 @@ const CFG = {
   marginPct: 10,
   depositPct: 25,
   vatPct: 14,
-  instapay: "name@instapay",
-  vodafoneCash: "01000000000",
-  accountName: "اسم صاحب الحساب",
+  instapay: "",
+  vodafoneCash: "",
+  accountName: "",
+  // Real payment details have not arrived yet: no transfer instructions go out until they do.
+  paymentsLive: false,
+  holdLine: "هنتواصل معاك لتأكيد الدفع — متتحولش أي مبلغ دلوقتي",
   replyWindow: "خلال ١٥–٣٠ دقيقة",
   hours: "من ١٠ صباحًا لـ ١٠ مساءً",
 };
@@ -339,6 +342,26 @@ async function readyItems(items) {
 
 const esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
+function confirmText(ref, items, t) {
+  const pay = CFG.paymentsLive
+    ? `حوّل على:
+• إنستاباي: <code>${CFG.instapay}</code>
+• فودافون كاش: <code>${CFG.vodafoneCash}</code>
+(اتأكد إن الاسم الظاهر: ${CFG.accountName})`
+    : `💳 ${CFG.holdLine}`;
+  return `✅ <b>تم تسجيل طلبك</b>
+رقم الطلب: <code>${ref}</code>
+
+${items.map(itemLine).join("\n")}
+
+الإجمالي: <b>${egp(t.total)}</b> — العربون: <b>${egp(t.deposit)}</b>
+الباقي عند الاستلام: ${egp(t.balance)}
+
+${pay}
+
+التوصيل ٣–٤ أسابيع. لو المنتج خلص أو مش متاح، العربون بيرجعلك كامل.`;
+}
+
 async function buildOrder(ref, chatId, data, items, t) {
   const ready = await readyItems(items);
   const first = ready[0] ?? {};
@@ -393,7 +416,7 @@ const WELCOME = `أهلًا بيك في <b>SHEIN BY KOKO</b> 👋
 
 ١. ابعتلنا لينك المنتج
 ٢. نقولك السعر النهائي بالجنيه (شامل الشحن والجمارك)
-٣. تدفع ٢٥٪ عربون، والباقي لما تستلم
+٣. عربون ٢٥٪، والباقي لما تستلم — وتفاصيل الدفع بتوصلك بعد تأكيد الطلب
 
 التوصيل من ٣ لـ ٤ أسابيع، وبنوصل لكل المحافظات.
 لو المنتج خلص أو المقاس مش موجود، العربون بيرجعلك كامل.
@@ -405,7 +428,7 @@ const HELP = `<b>إزاي بنشتغل</b>
 ٢. نراجع السعر الحقيقي عليه ونسعّره لك بالجنيه شامل الشحن والجمارك.
 ٣. تختار اللون والمقاس لو موجودين، وتقدر تضيف صنف تاني للسلة.
 ٤. تبعت بياناتك (الاسم، الموبايل، المحافظة، العنوان).
-٥. تدفع عربون ٢٥٪ إنستاباي أو فودافون كاش، والباقي عند الاستلام.
+٥. عربون ٢٥٪ (هنبعتلك تفاصيل الدفع أول ما تتأكد)، والباقي عند الاستلام.
 
 /status لمتابعة آخر طلب · /start للبدء من جديد · /cancel للإلغاء`;
 
@@ -866,27 +889,12 @@ async function handleCallback(cq) {
     }
     await clearSession(chatId);
     await tg("answerCallbackQuery", { callback_query_id: cq.id, text: "تم" });
-    await send(
-      chatId,
-      `✅ <b>تم تسجيل طلبك</b>
-رقم الطلب: <code>${ref}</code>
-
-${items.map(itemLine).join("\n")}
-
-الإجمالي: <b>${egp(t.total)}</b> — العربون: <b>${egp(t.deposit)}</b>
-الباقي عند الاستلام: ${egp(t.balance)}
-
-حوّل على:
-• إنستاباي: <code>${CFG.instapay}</code>
-• فودافون كاش: <code>${CFG.vodafoneCash}</code>
-(اتأكد إن الاسم الظاهر: ${CFG.accountName})
-
-ابعت صورة التحويل هنا وهنأكد ونبدأ الشراء. التوصيل ٣–٤ أسابيع.
-لو المنتج خلص أو مش متاح، العربون بيرجعلك كامل.`,
-    );
-    await send(chatId, "لما تحوّل، اضغط الزرار ده:", {
-      reply_markup: { inline_keyboard: [[{ text: "✅ دفعت العربون", callback_data: "paid:" + ref }]] },
-    });
+    await send(chatId, confirmText(ref, items, t));
+    if (CFG.paymentsLive) {
+      await send(chatId, "لما تحوّل، اضغط الزرار ده:", {
+        reply_markup: { inline_keyboard: [[{ text: "✅ دفعت العربون", callback_data: "paid:" + ref }]] },
+      });
+    }
     {
       await notifyOwner(order.alert, chatId);
     }
@@ -946,7 +954,7 @@ Deno.serve(async (req) => {
       if (!items.length) return Response.json({ ok: false, error: "no cart items" });
       const t = cartTotals(items);
       const o = await buildOrder("SB-PREVIEW", b.chat_id, s.data ?? {}, items, t);
-      return Response.json({ ok: true, row: o.row, alert: o.alert, totals: t });
+      return Response.json({ ok: true, row: o.row, alert: o.alert, customer_message: confirmText("SB-PREVIEW", items, t), totals: t });
     }
     if (action === "site_order") {
       const b = await req.json().catch(() => ({}));
